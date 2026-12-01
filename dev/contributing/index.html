@@ -1535,10 +1535,18 @@ merging. Re-vendor by hand any time with <code>mise run update-vendor</code>.</p
 <li>Every commit is signed (<code>-S</code>) and signed-off (<code>-s</code>).</li>
 <li>Cite the <code>INV-*</code> IDs your change touches in the commit message and PR
   description, and update the affected spec file(s) in the same commit/PR
-  (see <a href="#1-before-you-change-anything">§1</a>).</li>
+  (see <a href="#1-before-you-change-anything">§1</a>), together with the hand-written
+  project skills of <code>.claude/skills/</code> that cite an <code>INV-*</code> ID, a file or a
+  symbol your change renames or removes.</li>
 <li>AI-assisted commits carry an <code>Assisted-by: &lt;agent&gt;:&lt;model&gt;</code> trailer in the
   footer — e.g. <code>Assisted-by: Claude:claude-sonnet-4-6</code> — and never a
   <code>Co-Authored-By</code> trailer.</li>
+<li>Before opening a PR, an agent can review the branch adversarially with the
+  <code>/adversarial-review</code> skill of Claude Code
+  (<code>.claude/skills/adversarial-review/</code>): it tries to break the change against
+  the invariants and the permission model and ends with a <code>ready</code>, <code>blocked</code>
+  or <code>inconclusive</code> verdict. It posts nothing to GitHub and does not replace
+  the mandatory Spec Kit security reviews.</li>
 <li>The PR title is a Conventional Commit too: a squash merge turns it into the
   commit that git-cliff writes into the release notes.</li>
 <li>The PR description follows the

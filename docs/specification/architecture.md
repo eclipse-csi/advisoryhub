@@ -1132,9 +1132,9 @@ nonce-based `script-src 'strict-dynamic'` policy (plus `style-src 'self'` with n
 `'unsafe-inline'`, so no inline styles — htmx's indicator-`<style>` injection is
 disabled via `htmx.config.includeIndicatorStyles = false`) and a fixed
 `Permissions-Policy` are emitted by django-csp +
-`common.middleware.PermissionsPolicyMiddleware` (not env-tunable).
-`form-action` is `'self'` plus the OIDC provider's origin(s), derived from
-`OIDC_OP_LOGOUT_ENDPOINT` and `OIDC_OP_AUTHORIZATION_ENDPOINT`: Chromium and
+`common.middleware.PermissionsPolicyMiddleware`; no env var tunes them, with one
+derived exception: `form-action` is `'self'` plus the OIDC provider's origin(s),
+taken from `OIDC_OP_LOGOUT_ENDPOINT` and `OIDC_OP_AUTHORIZATION_ENDPOINT`. Chromium and
 WebKit also apply `form-action` to the redirects that follow a form submission,
 and "Sign out" (a POST to `/oidc/logout/`) redirects to the provider's
 `end_session_endpoint` — with `'self'` alone the browser blocks that hop, the

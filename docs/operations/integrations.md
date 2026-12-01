@@ -43,8 +43,7 @@ live SSO session at the provider the next protected page silently re-authenticat
 The provider's origin is added to the CSP `form-action` automatically (from this
 endpoint and the authorization endpoint): Chromium/WebKit apply `form-action` to the
 redirect that follows the sign-out POST, and would otherwise block the hop to the
-provider. On the provider side, allow `https://<host>/accounts/signed-out/` as a
-post-logout redirect URI.
+provider.
 
 **Step-up.** Publishing (and GitHub-App changes) require a fresh re-login
 (`STEP_UP_REQUIRED`, within `STEP_UP_MAX_AGE_SECONDS`). The provider must honour

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import urlsplit
 
 import pytest
 from django.test import override_settings
@@ -276,13 +277,26 @@ def test_csp_header_and_nonce_match(client, setup):
 
 
 @pytest.mark.django_db
-def test_csp_form_action_allows_the_oidc_provider(client, setup):
+def test_csp_form_action_allows_the_oidc_provider(client, setup, settings):
     """Sign-out POSTs /oidc/logout/, which redirects to the OP's
     end_session_endpoint (step-up likewise ends on its authorization
     endpoint). form-action also governs redirects after a form submission in
     Chromium/WebKit, so with 'self' alone the browser blocks the hop: the local
     session ends but the OP's SSO session survives and the next protected page
-    logs the user straight back in. The OP origin must be allowed."""
+    logs the user straight back in. Both endpoint origins must be allowed —
+    the logout one above all."""
+    # Expected origins computed here, independently of the code under test.
+    logout, authorize = (
+        urlsplit(url)
+        for url in (settings.OIDC_OP_LOGOUT_ENDPOINT, settings.OIDC_OP_AUTHORIZATION_ENDPOINT)
+    )
+    logout_origin = f"{logout.scheme}://{logout.netloc}" if logout.netloc else None
+    authorize_origin = f"{authorize.scheme}://{authorize.netloc}" if authorize.netloc else None
+    if not logout_origin or logout_origin == authorize_origin:
+        pytest.skip(
+            "the environment overrides config.settings.test's OIDC endpoints: the logout "
+            "endpoint must be set, on another origin than the authorization endpoint"
+        )
     client.force_login(setup["member"])
     r = client.get(reverse("advisories:list"))
     csp = r.headers.get("Content-Security-Policy") or r.headers.get(
@@ -292,8 +306,8 @@ def test_csp_form_action_allows_the_oidc_provider(client, setup):
     assert match, f"no form-action in CSP header: {csp!r}"
     sources = match.group(1).split()
     assert "'self'" in sources
-    # config.settings.test: OIDC_OP_AUTHORIZATION_ENDPOINT=https://oidc.test/auth
-    assert "https://oidc.test" in sources
+    assert logout_origin in sources
+    assert authorize_origin in sources
 
 
 def test_csp_form_action_origin_derivation():

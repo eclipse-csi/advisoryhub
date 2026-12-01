@@ -25,5 +25,6 @@ site/
 .claude/skills/*
 !.claude/skills/speckit-*/
 !.claude/skills/pr-description/
+!.claude/skills/adversarial-review/
 TODO.md
 .vscode

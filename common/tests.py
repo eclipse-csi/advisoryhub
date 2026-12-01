@@ -311,7 +311,8 @@ def test_csp_form_action_allows_the_oidc_provider(client, setup, settings):
 
 
 def test_csp_form_action_origin_derivation():
-    """Only absolute http(s) endpoint URLs contribute an origin (port kept)."""
+    """Only absolute http(s) endpoint URLs contribute an origin (port kept), and
+    only a valid CSP host source ever reaches the header."""
     from config.settings.base import _origin
 
     assert (
@@ -322,6 +323,13 @@ def test_csp_form_action_origin_derivation():
     assert _origin("") is None
     assert _origin("/oidc/logout/") is None
     assert _origin("javascript:alert(1)") is None
+    # Userinfo is dropped: credentials never reach the CSP header.
+    assert _origin("https://client:secret@IdP.example:8443/logout") == "https://idp.example:8443"
+    # Not a valid CSP host source, or a malformed port: nothing is emitted.
+    assert _origin("https://idp.example; script-src */logout") is None
+    assert _origin("https://[::1]:8443/logout") is None
+    assert _origin("https://idp.example:abc/logout") is None
+    assert _origin("https://idp.example:99999/logout") is None
 
 
 @pytest.mark.django_db

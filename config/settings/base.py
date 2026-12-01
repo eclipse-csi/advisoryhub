@@ -691,6 +691,7 @@ X_FRAME_OPTIONS = "DENY"
 # includeIndicatorStyles=False, with the rules shipped in advisoryhub.css) — so
 # enforcement is now the default. Set CSP_REPORT_ONLY=True to fall back to
 # Report-Only (e.g. while diagnosing a newly-introduced violation).
+import re  # noqa: E402
 from urllib.parse import urlsplit  # noqa: E402
 
 from csp.constants import NONCE, NONE, REPORT_SAMPLE, SELF, STRICT_DYNAMIC  # noqa: E402
@@ -699,12 +700,28 @@ CSP_REPORT_ONLY = env.bool("CSP_REPORT_ONLY", default=False)
 _CSP_REPORT_URI = env.str("CSP_REPORT_URI", default="")
 
 
+# A CSP host-source host: dot-separated labels of ALPHA / DIGIT / "-" (CSP3
+# grammar; no IPv6 literal, no userinfo, nothing that could end the directive).
+_CSP_HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*")
+
+
 def _origin(url: str) -> str | None:
-    """``scheme://host[:port]`` of an absolute http(s) URL, ``None`` otherwise."""
+    """``scheme://host[:port]`` of an absolute http(s) URL, ``None`` otherwise.
+
+    Built from the parsed host and port only, so userinfo
+    (``https://user:secret@idp/...``) never reaches the CSP header, and a host
+    that is not a valid CSP host source (IPv6 literal, stray ``;`` or space) or
+    a malformed port yields ``None`` rather than a broken or injected directive.
+    """
     parts = urlsplit(url)
-    if parts.scheme in ("http", "https") and parts.netloc:
-        return f"{parts.scheme}://{parts.netloc}"
-    return None
+    try:
+        port = parts.port
+    except ValueError:  # non-numeric or out-of-range port
+        return None
+    host = parts.hostname  # lowercased, without userinfo and port
+    if parts.scheme not in ("http", "https") or not host or not _CSP_HOST.fullmatch(host):
+        return None
+    return f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
 
 
 # form-action also governs the redirects that FOLLOW a form submission

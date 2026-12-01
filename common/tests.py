@@ -276,6 +276,41 @@ def test_csp_header_and_nonce_match(client, setup):
 
 
 @pytest.mark.django_db
+def test_csp_form_action_allows_the_oidc_provider(client, setup):
+    """Sign-out POSTs /oidc/logout/, which redirects to the OP's
+    end_session_endpoint (step-up likewise ends on its authorization
+    endpoint). form-action also governs redirects after a form submission in
+    Chromium/WebKit, so with 'self' alone the browser blocks the hop: the local
+    session ends but the OP's SSO session survives and the next protected page
+    logs the user straight back in. The OP origin must be allowed."""
+    client.force_login(setup["member"])
+    r = client.get(reverse("advisories:list"))
+    csp = r.headers.get("Content-Security-Policy") or r.headers.get(
+        "Content-Security-Policy-Report-Only", ""
+    )
+    match = re.search(r"form-action ([^;]+)", csp)
+    assert match, f"no form-action in CSP header: {csp!r}"
+    sources = match.group(1).split()
+    assert "'self'" in sources
+    # config.settings.test: OIDC_OP_AUTHORIZATION_ENDPOINT=https://oidc.test/auth
+    assert "https://oidc.test" in sources
+
+
+def test_csp_form_action_origin_derivation():
+    """Only absolute http(s) endpoint URLs contribute an origin (port kept)."""
+    from config.settings.base import _origin
+
+    assert (
+        _origin("https://keycloak.localhost:9443/realms/x/protocol/openid-connect/logout")
+        == "https://keycloak.localhost:9443"
+    )
+    assert _origin("http://kc.svc:8080/realms/x") == "http://kc.svc:8080"
+    assert _origin("") is None
+    assert _origin("/oidc/logout/") is None
+    assert _origin("javascript:alert(1)") is None
+
+
+@pytest.mark.django_db
 def test_permissions_policy_present_and_legacy_xss_header_gone(client):
     r = client.get(reverse("healthz"))
     assert "camera=()" in r.headers.get("Permissions-Policy", "")

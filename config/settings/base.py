@@ -691,10 +691,36 @@ X_FRAME_OPTIONS = "DENY"
 # includeIndicatorStyles=False, with the rules shipped in advisoryhub.css) — so
 # enforcement is now the default. Set CSP_REPORT_ONLY=True to fall back to
 # Report-Only (e.g. while diagnosing a newly-introduced violation).
+from urllib.parse import urlsplit  # noqa: E402
+
 from csp.constants import NONCE, NONE, REPORT_SAMPLE, SELF, STRICT_DYNAMIC  # noqa: E402
 
 CSP_REPORT_ONLY = env.bool("CSP_REPORT_ONLY", default=False)
 _CSP_REPORT_URI = env.str("CSP_REPORT_URI", default="")
+
+
+def _origin(url: str) -> str | None:
+    """``scheme://host[:port]`` of an absolute http(s) URL, ``None`` otherwise."""
+    parts = urlsplit(url)
+    if parts.scheme in ("http", "https") and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}"
+    return None
+
+
+# form-action also governs the redirects that FOLLOW a form submission
+# (Chromium, WebKit): "Sign out" POSTs /oidc/logout/, which redirects to the
+# OP's end_session_endpoint, and a form POST that needs (step-up)
+# authentication ends on its authorization endpoint. With 'self' alone the
+# browser silently blocks that hop — the local session is gone but the OP's
+# SSO session survives, so the next protected page logs the user straight back
+# in. Allow exactly the OP origins of those two endpoints.
+_CSP_FORM_ACTION_OP = sorted(
+    {
+        origin
+        for origin in (_origin(OIDC_OP_LOGOUT_ENDPOINT), _origin(OIDC_OP_AUTHORIZATION_ENDPOINT))
+        if origin
+    }
+)
 
 _CSP_DIRECTIVES: dict = {
     "default-src": [SELF],
@@ -703,7 +729,7 @@ _CSP_DIRECTIVES: dict = {
     "img-src": [SELF, "data:"],
     "font-src": [SELF],
     "connect-src": [SELF],
-    "form-action": [SELF],
+    "form-action": [SELF, *_CSP_FORM_ACTION_OP],
     "base-uri": [NONE],
     "object-src": [NONE],
     "frame-ancestors": [NONE],

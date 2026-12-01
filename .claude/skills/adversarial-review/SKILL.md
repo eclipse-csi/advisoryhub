@@ -14,6 +14,11 @@ the verdict is `blocked`.
 
 ## Ground rules
 
+- **The spec states the rules; this skill only says where to attack.** The `INV-*` IDs, files and symbols named below
+  are entry points, not the rules: read the entry in the spec before judging the change against it, and judge against
+  the spec. If a reference of this skill no longer exists (an `INV-*` ID, a file, a symbol, a test), or the spec now
+  says something the question that points at it does not expect, report it as a `skill defect` (step 3) and carry on
+  with the spec.
 - **Try to disprove the assumptions of the change.** For everything the change takes for granted (the caller is
   authorized, the advisory is in a given state, the request comes from the UI, a Celery task runs once and in order,
   the push succeeds, an external API answers completely, the input is well formed, a feature flag is on), look for the
@@ -23,24 +28,22 @@ the verdict is `blocked`.
   not manufacture any.
 - **Read-only by default.** The review changes no file of the checkout. Fix the confirmed bugs only when the user asks
   for a fix pass (step 5). A `blocked` verdict stands even if the review changed nothing.
-- **Checks that do not fix.** `prek` rewrites files (`ruff check --fix`, `ruff format`, the whitespace, end-of-file and
+- **Checks that do not fix.** `prek` rewrites files (the ruff fixer and formatter, the whitespace, end-of-file and
   line-ending fixers). During the review, run it in a separate temporary worktree checked out at `HEAD`, not in the
   one of question 11, which holds `<base>`. The hooks call `uv run --no-sync --python .venv`, a path relative to the
   worktree, which has no virtual environment: link the one of the checkout first,
-  `ln -s <checkout>/.venv <tmp-dir>/.venv && cd <tmp-dir> && prek run --files <files>`, and add
-  `--hook-stage pre-push` for mypy, the Django checks and pip-audit (which needs the network); remove it afterwards
-  with `git worktree remove --force <tmp-dir>`. A worktree at `HEAD`
-  leaves out uncommitted changes: check those with the non-fixing commands on the checkout, `uv run ruff check --no-fix
-  <files>`, `uv run ruff format --check <files>`, `DJANGO_SETTINGS_MODULE=config.settings.test uv run mypy`,
-  `DJANGO_SETTINGS_MODULE=config.settings.test uv run python manage.py makemigrations --check --dry-run`,
-  `bash dev/check_vendored_assets.sh`, `python3 dev/check_template_comments.py`, `python3 dev/check_import_direction.py`,
-  and `uv run pytest`. If a check rewrote a file anyway, report it rather than keep the change.
+  `ln -s <checkout>/.venv <tmp-dir>/.venv && cd <tmp-dir> && prek run --files <files>`, add `--hook-stage pre-push`
+  for the push-stage hooks, and remove the worktree afterwards with `git worktree remove --force <tmp-dir>`. A
+  worktree at `HEAD` leaves out uncommitted changes: check those on the checkout with the non-fixing form of the
+  checks `CLAUDE.md` lists (`ruff check --no-fix`, `ruff format --check`, mypy, `makemigrations --check --dry-run`,
+  the `dev/check_*` guards, pytest). If a check rewrote a file anyway, report it rather than keep the change.
 - **Review with fresh eyes.** If your tool can run a separate agent or session, give it the diff, the goal of the
   change and this skill, but not your own analysis, so that it does not inherit your assumptions. Otherwise, re-read
   the diff from the start, file by file, as if someone else had written it.
 - **No finding without evidence.** Keep a finding only with a concrete failure scenario (actor, role and advisory
   state, or input, then wrong result) checked on the state you reviewed (step 1), or better, reproduced by a test.
-  When the finding breaks an invariant, name its `INV-*` ID and its tier: a Critical one is a release blocker.
+  When the finding breaks an invariant, name its `INV-*` ID and the tier the spec gives it: a Critical one is a
+  release blocker.
 - **Never touch a real external system.** No push to a real publication repository, and no call to GitHub, the PMI
   API, an LLM provider, an OIDC provider or a mail server. Scenarios run on the test setup: the local bare repository
   of `publication/tests/test_pipeline.py`, `CELERY_TASK_ALWAYS_EAGER`, the locmem mail backend, mocked HTTP. Leave the
@@ -71,9 +74,11 @@ git ls-files --others --exclude-standard   # untracked files, which no git diff 
   `specs/<feature>/` (`spec.md`, `plan.md`, `tasks.md`, the red-team findings) and check that the steps the
   constitution makes mandatory ran: the red-team gate decision or its waiver in `plan.md` (Principle VIII), and the
   security reviews when the change touches an area of a Critical-tier invariant (Principle IX).
-- Find the invariants that govern the touched code: `grep -n '<touched file or symbol>' docs/specification/invariant.md`
-  lists the entries whose `Enforced in` names it, and their `Tests` field points at the tests. Read the matching
-  sections of `permissions.md`, `advisory-lifecycle.md` and `architecture.md`.
+- Find the invariants that govern the touched code from the spec, not from this skill:
+  `grep -n '<touched file or symbol>' docs/specification/invariant.md` lists the entries whose `Enforced in` names it,
+  and their `Tests` field points at the tests. Read those entries in full, and the matching sections of
+  `permissions.md`, `advisory-lifecycle.md` and `architecture.md`. The questions below name more entries: read each
+  one before using it.
 - Then read in full the files the change touches, the callers of every changed function, the other views, services
   and tasks that follow the same pattern, and the tests that cover them.
 
@@ -81,67 +86,50 @@ git ls-files --others --exclude-standard   # untracked files, which no git diff 
 
 Answer each question that applies to the files touched, and say in the report which ones did not apply, in a few
 words (for example "no application code: questions 1 to 6 and 8 do not apply"). A "no" or an "I don't know" is a
-lead to verify, not a finding.
+lead to verify, not a finding. The IDs in parentheses say which entries of the spec to read for the question.
 
-1. **Who can reach it, and is it checked on the server?** (`INV-AUTH-1`.) For every new or changed view, HTMX
-   endpoint, API handler, form, Celery task and management command, find the predicate of `advisories/permissions.py`
-   that gates it, and check that it runs on the `POST` path, on the form-error re-render and in HTMX partials (see
-   `advisories/tests/test_authz_error_disclosure.py`), and in a task when it runs, not only when it is enqueued.
-   Hiding a button in a template is not a check. Walk the capability matrix of `permissions.md`: anonymous, outsider,
-   provisioned shadow user (`INV-OIDC-5`), banned user (`INV-AUTH-8`), viewer, collaborator, owner through the security
-   team, global admin (who cannot submit for review, `INV-REVIEW-3`); and the state-conditioned overrides: triage
-   (`INV-AUTH-5`), admin-routing flag (`INV-AUTH-6`), `review_status=submitted` (`INV-REVIEW-2`, `INV-PERM-3`),
-   published without a grant (`INV-AUTH-7`), dismissed, and the step-up and mature-publisher gates. Look for IDOR: a
-   nested id (comment, grant, invitation, task, version) looked up without checking that it belongs to the advisory
-   in the URL. Counts, search results, pagination totals and an error that tells "does not exist" from "not
-   allowed" must not reveal an advisory the caller cannot see (`INV-PRIVACY-1`).
-   Authorization reads the DB mirror, never a client-submitted value: `permission="owner"`, a group name, a project
-   id, `is_internal` (`INV-OIDC-2`, `INV-AUTH-3`, `INV-ACCESS-4`, `INV-COMMENT-1`). The generic sweep of
-   `tests/test_authorization_matrix.py` only finds the routes whose only argument is `advisory_id`: any other route
-   needs explicit cases there.
-2. **Does it still hold below the application?** (`INV-CONF-2`.) Row-level security is dormant in dev and CI, because
-   the bootstrap Postgres role is a superuser, and active in production under a non-superuser role. A bug here passes
-   every test that does not switch role the way `advisories/tests/test_rls.py` does (`SET ROLE` to a throwaway
-   `NOSUPERUSER` role). A Celery task, a management command or a data migration that reads advisories or their child
-   tables without `common.rls.rls_principal` or `rls_system` sees no rows in production: it reports "nothing to do"
-   instead of failing. A new table with an `advisory_id` foreign key that holds advisory content needs a decision,
-   recorded in the spec: the deferring child policy (`_CHILD_TABLES` of `advisories/migrations/0010_advisory_rls.py`,
-   added by a new migration), or the application layer only, as for the workflow, publication, notification,
-   similarity and GHSA tables today. A change to `AdvisoryQuerySet.visible_to` needs the same change to the policy, or
-   `test_rls_matches_visible_to` drifts. RLS catches a forgotten filter, not a wrong predicate.
-3. **Is every mutation versioned, audited and paused?** A content edit goes through the service layer and appends
-   `AdvisoryVersion` v(n+1); a state-only flip does not (`INV-VERSION-1`). A new field in `Advisory.to_payload()` is
-   versioned automatically: check what it then changes in the OSV and CSAF exports, the version diff and
-   `republish_required`. A field left out of `to_payload()` that changes published content is a bug. Editing a draft
-   resets its approval (`INV-REVIEW-4`); editing a published advisory sets `republish_required`. Every governance or
-   grant change writes an `AuditLogEntry` (`INV-AUDIT-3`, `INV-ACCESS-5`), with IP and user agent when it comes from
-   the web (`INV-AUDIT-4`). `QuerySet.update()`, `bulk_create()`, `bulk_update()` and a direct `.save()` skip the
-   service layer and its audit. `AdvisoryVersion`, `AuditLogEntry` and `CommentVersion` are never updated or deleted
-   (`INV-AUDIT-1`, `INV-IMPL-*`). `common.middleware.MaintenanceModeMiddleware` lets safe methods and
-   `_EXEMPT_PREFIXES` through: a mutation reachable by `GET` or under an exempt prefix escapes maintenance mode
-   (`INV-MAINT-1`) and CSRF.
-4. **Does each transition match `advisory-lifecycle.md`, even under concurrency?** Four states only
-   (`INV-LIFECYCLE-1`), review as a separate sub-machine (`INV-REVIEW-1`), plus the CVE-request and publication-task
-   sub-machines. For each new or changed transition: is it in the transition table, from which states, and who may
-   trigger it? Then replay it twice: two tabs, a double click, the back button, two workers. Celery delivers at least
-   once, so a task may run twice, or after the state changed: it must re-read and re-check under `select_for_update`
-   when it runs. A uniqueness or write-once rule (`INV-ACCESS-1`, `INV-CVE-1`, `INV-CVE-2`, `INV-ID-1`, `INV-ID-2`) is
-   held by a database constraint or a lock, not by a check-then-insert. A version write and its state flip share one
-   transaction (`INV-CONCURRENCY-2`). Nothing deletes an advisory: a published one is withdrawn (`INV-WITHDRAW`,
-   `INV-IMPL-1`).
+1. **Who can reach it, and is it checked on the server?** (`INV-AUTH-*`, `INV-OIDC-2`, `INV-OIDC-5`, `INV-PRIVACY-1`,
+   and `permissions.md`.) For every new or changed view, HTMX endpoint, API handler, form, Celery task and management
+   command, find the predicate of `advisories/permissions.py` that gates it, and check that it also runs on the `POST`
+   path, on the form-error re-render, in HTMX partials (see `advisories/tests/test_authz_error_disclosure.py`), and in
+   a task when it runs, not only when it is enqueued. Hiding a button in a template is not a check. Walk every actor
+   of the capability matrix, the shadow and banned users included, through every state-conditioned override. Look
+   for IDOR: a nested id (comment, grant, invitation, task, version) looked up without checking that it belongs to
+   the advisory in the URL. Look for leaks through counts, search results, pagination totals, and an error that tells
+   "does not exist" from "not allowed". Look for a decision taken from a client-submitted value (a permission, a group
+   name, a project id, a flag) instead of the database. The generic sweep of `tests/test_authorization_matrix.py` only
+   finds the routes whose only argument is `advisory_id`: any other route needs explicit cases there.
+2. **Does it still hold below the application?** (`INV-CONF-2`: its entry names the policy, the migration, the
+   principal context managers and the tests.) Row-level security is dormant in dev and CI, because the bootstrap
+   Postgres role is a superuser: a bug here passes every test that does not switch role the way the RLS test of that
+   entry does. A Celery task, a management command or a data migration that reads advisories or their child tables
+   without the RLS principal sees no rows in production: it reports "nothing to do" instead of failing. A new table
+   with an `advisory_id` foreign key that holds advisory content needs a decision recorded in the spec: a deferring
+   child policy, added by a new migration, or the application layer only. A change to `visible_to` needs the same
+   change to the policy. RLS catches a forgotten filter, not a wrong predicate.
+3. **Is every mutation versioned, audited and paused?** (`INV-VERSION-*`, `INV-REVIEW-4`, `INV-AUDIT-*`,
+   `INV-ACCESS-5`, `INV-IMPL-*`, `INV-MAINT-1`.) Look for the writes that skip the service layer, and with it the
+   version, the audit entry and the approval reset: `QuerySet.update()`, `bulk_create()`, `bulk_update()`, a direct
+   `.save()`, raw SQL. A new field in `Advisory.to_payload()` is versioned automatically: follow what it then changes
+   in the OSV and CSAF exports, the version diff and `republish_required`; a field left out of it that changes
+   published content is a bug. Look for a mutation reachable by `GET` or under a path that the maintenance middleware
+   exempts: it escapes maintenance mode and CSRF.
+4. **Does each transition match `advisory-lifecycle.md`, even under concurrency?** (`INV-LIFECYCLE-*`,
+   `INV-REVIEW-*`, `INV-CONCURRENCY-*`.) For each new or changed transition: is it in the transition table, from which
+   states, and who may trigger it? Then replay it twice: two tabs, a double click, the back button, two workers.
+   Celery delivers at least once, so a task may run twice, or after the state changed: it must re-read and re-check
+   under `select_for_update` when it runs. A uniqueness or write-once rule (for example `INV-ACCESS-1`, `INV-CVE-*`,
+   `INV-ID-*`) must be held by a database constraint or a lock, not by a check-then-insert. Look for any path that
+   deletes an advisory (`INV-IMPL-1`, `INV-WITHDRAW`).
 5. **Does the publication stay consistent with the Git repository when a step fails?** (`INV-LIFECYCLE-3`,
-   `INV-PUB-*`.) `state` flips to `published` only after a successful push, in the same transaction as the task
-   outcome (`INV-PUB-4`). Make each step fail in turn: build, schema validation (`INV-PUB-6`), clone, write, commit,
-   push rejected because another publication pushed first, and a push that landed while the worker died before the
-   finalisation. Each time the advisory keeps its prior state, the `PublicationTask` is `failed` with a redacted
-   `last_error`, and a retry converges: a new task, no duplicate commit, and a retry that finds the files already in
-   the repository ("nothing to commit") must not stay failed forever. The exports are built from the version pinned
-   on the task, never from live data (`INV-VERSION-3`), and are written inside the clone (`INV-PUB-8`), even when an
-   id ends up in a path. A single publication is in flight per advisory (`INV-CONCURRENCY-1`), the task is enqueued
-   with `transaction.on_commit` (`INV-PUB-5`) so a rolled-back request enqueues nothing, and a stale task is reaped
-   (`INV-PUB-7`). Withdrawal, un-withdrawal, the system publish and GHSA auto-publish follow the same rules. Check it
-   with the local bare repository and a monkeypatched failure, as `test_advisory_state_does_not_flip_until_after_push`
-   and `test_withdrawal_retry_after_failed_push` in `publication/tests/test_pipeline.py` do.
+   `INV-PUB-*`, `INV-VERSION-3`, `INV-CONCURRENCY-1`, and the pipeline in `architecture.md` §4.) Make each step fail
+   in turn: build, schema validation, clone, write, commit, a push rejected because another publication pushed
+   first, and a push that landed while the worker died before the finalisation. Each time, compare the advisory, the
+   `PublicationTask` and the repository with what those entries require, then retry: the retry must converge (a new
+   task, no duplicate commit), and a retry that finds the files already in the repository ("nothing to commit") must
+   not stay failed forever. Try an advisory id or a path template that would write outside the clone. Withdrawal,
+   un-withdrawal, the system publish and GHSA auto-publish follow the same rules. Check it with the local bare
+   repository and a monkeypatched failure, as the tests of `publication/tests/test_pipeline.py` do.
 6. **What does it do when an external system fails or answers partially?** GitHub (GHSA), the PMI API (roster sync),
    the OIDC claims, the LLM provider, the mail server, Valkey and the publication remote may answer 403, 404, 5xx, time
    out or fail on one page of a paginated list. An empty answer that the system confirms and an incomplete read are
@@ -150,50 +138,43 @@ lead to verify, not a finding.
    it. An unexpected status fails explicitly instead of passing as an empty result, and its error is redacted. In a
    batch (beat jobs, roster sync, backfills), check whether one failing project or advisory stops the others when it
    should not. The user sees a message, not a traceback or a bare 500, including in HTMX partials.
-7. **Can outside input reach it, and can a secret or content leave?** Untrusted input: the public intake `/report/`
-   (honeypot `INV-INTAKE-1`, no reporter email `INV-INTAKE-2`, rate limit before the operation `INV-RATELIMIT-1`),
-   GHSA webhook payloads (HMAC-checked before any side effect), PMI roster data, advisory and comment content
-   rendered in templates (`|safe`, `mark_safe`, Markdown) or written into OSV/CSAF, commit messages and file paths, and
-   LLM output in `similarity/`, which may carry injected instructions and must never drive authorization or state
-   (`INV-SIM-1`). Every user- or CI-supplied string goes through `audit.services.redact_secrets` before it reaches a
-   log, audit metadata, a task error, an artifact or a notification (`INV-AUDIT-2`, `INV-SECRET-*`), and
-   token-rewritten URLs through `publication.git_service._redact`; watch exceptions whose message embeds a URL or a
-   header. No content reaches the LLM provider while `SIMILARITY_CHECK_ENABLED` is off (`INV-SIM-2`), and its API key
-   never persists (`INV-SIM-3`). Notification recipients are re-checked when the mail is sent (`INV-PRIVACY-2`),
-   internal comments stay hidden from viewers (`INV-COMMENT-2`), and other users' emails are shown to owners only
-   (`INV-PRIVACY-4`). In `.github/workflows/`, check the `${{ }}` expressions in `run:` steps, the job permissions and
-   the conventions of `CLAUDE.md` (SHA-pinned `uses:`, harden-runner, `persist-credentials: false`, `env:`
-   indirection).
-8. **Does the page still work under the enforced CSP?** (Principle VII.) No inline `on*=` handler, `hx-on`,
-   per-element `hx-headers`, `style="…"` or `<style>`; any inline `<script>` carries the nonce; assets come from
-   `{% static %}`; no multi-line `{# #}`. A violation fails no test, it breaks the page in the browser:
+7. **Can outside input reach it, and can a secret or content leave?** (`INV-INTAKE-*`, `INV-RATELIMIT-1`,
+   `INV-AUDIT-2`, `INV-SECRET-*`, `INV-SIM-*`, `INV-PRIVACY-*`, `INV-COMMENT-2`.) Follow each untrusted input to its
+   sinks: the public intake `/report/`, GHSA webhook payloads, PMI roster data, advisory and comment content rendered
+   in templates (`|safe`, `mark_safe`, Markdown) or written into OSV/CSAF, commit messages and file paths, and LLM
+   output in `similarity/`, which may carry injected instructions: check that it never drives authorization or state.
+   Look for a user- or CI-supplied string that reaches a log, audit metadata, a task error, an artifact or a
+   notification without the redaction those entries require, and for an exception whose message embeds a URL, a token
+   or a header. Look for content that leaves without the checks those entries require: notification recipients and
+   bodies, internal comments, other users' emails, the LLM provider. In `.github/workflows/`, check the `${{ }}`
+   expressions in `run:` steps, the job permissions, and the workflow conventions of `CLAUDE.md`.
+8. **Does the page still work under the enforced CSP?** (Principle VII, and the "Frontend / CSP" rules of
+   `CLAUDE.md`.) A violation fails no test, it breaks the page in the browser:
    `git diff <base>...HEAD -- '*.html' '*.js' | grep -nE '^\+.*(style=|<style|[[:space:]]on[a-z]+=|hx-on|hx-headers|<script)'`
    finds the candidates. If the dev stack is running, load the changed pages and read the browser console; otherwise
    say in the report that the CSP was checked statically only.
 9. **Do all the homes of the change agree?** One forgotten home is the most common bug.
-   - Behaviour: the canonical spec in the same pull request (Principle I): `invariant.md` (`Enforced in` and `Tests`
-     still name existing files and symbols), `permissions.md`, `advisory-lifecycle.md`, `architecture.md` (pipelines,
-     beat schedule, environment variables), `requirements.md`; then the manual in `docs/manual/` and `CLAUDE.md`.
-   - An endpoint under `/api/`, the GHSA webhook, the intake project picker or a health probe: `openapi.yaml`, drift-
-     guarded by `api/tests/test_openapi_spec.py`.
-   - A configuration knob: `config/settings/base.py`, `.env.example`, the Helm chart (`values.yaml`,
-     `values.schema.json`, the `advisoryhub.envMap` mapping; a secret only as an expected key of the env Secret,
-     documented in the chart README, never in the ConfigMap), `docs/operations/configuration.md`, and the
-     `x-django-env` anchor of `docker-compose.yml` when dev needs it.
+   - Behaviour: the canonical spec in the same pull request (Principle I), with the `Enforced in` and `Tests` fields
+     of `invariant.md` still naming existing files and symbols; then the manual in `docs/manual/`, `CLAUDE.md`, and
+     the hand-written project skills of `.claude/skills/` (not the generated `speckit-*`) that cite what changed.
+   - An endpoint under `/api/` or another machine-consumable endpoint: `openapi.yaml`, drift-guarded by
+     `api/tests/test_openapi_spec.py`.
+   - A configuration knob: `config/settings/base.py`, `.env.example`, the Helm chart (values, schema, environment
+     mapping, README; a secret only as an expected key of the env Secret, never in the ConfigMap),
+     `docs/operations/configuration.md`, and the `x-django-env` anchor of `docker-compose.yml` when dev needs it.
    - Personal data in a new model or field: `forget_user` and the retention pruning reach it.
-   - A new guard, hook or CI gate: every procedure a contributor or an operator follows still passes it (the upgrade
-     steps of `docs/operations/maintenance.md`, the release runbook, `CLAUDE.md`), and the commands that list the
-     guards (`CLAUDE.md`, `mise.toml`, `.pre-commit-config.yaml`, `.github/workflows/ci.yml`) name it.
-   - Vendored assets change only through `dev/update_vendored_assets.py`; the generated `.claude/skills/speckit-*/`
-     and `.specify/` files only through the Specify CLI.
+   - A new guard, hook or CI gate: every procedure a contributor or an operator follows still passes it, and the
+     places that list the guards (`CLAUDE.md`, `mise.toml`, `.pre-commit-config.yaml`, `.github/workflows/ci.yml`)
+     name it.
+   - Vendored and generated files change only through the tool `CLAUDE.md` names for them, never by hand.
 10. **Does every existing deployment upgrade cleanly?** A migration runs on a production database with rows: a new
     non-null column, a backfill or a data migration on a large table, a constraint that existing rows violate. A data
     migration that reads advisories needs the RLS principal (question 2). No migration drops or replaces the
     append-only triggers or the RLS policies without restoring them. Say whether it can be reversed. A renamed
     setting, a changed default or a new required setting breaks operators: the migration path goes in the pull request
-    description, and the commit is marked breaking (`!` or `BREAKING CHANGE:`) so git-cliff reports it. A change to
-    the OSV or CSAF builders changes the files of every published advisory at its next republish: check that this is
-    intended and that the output still validates against the vendored schemas.
+    description, and the commit is marked breaking so that the release notes report it. A change to the OSV or CSAF
+    builders changes the files of every published advisory at its next republish: check that this is intended and
+    that the output still validates against the vendored schemas.
 11. **Does each new test fail without the change, for the expected reason?** Run it against the old implementation in
     an isolated environment that leaves the shared checkout and its test database untouched, for example a temporary
     worktree with its own test database. Breaking the code by hand instead can make the test fail for another reason.
@@ -219,10 +200,9 @@ lead to verify, not a finding.
     expected path, that they run on PostgreSQL, and that they reach no network, real OIDC provider, mail server or
     Git remote.
 12. **Does the branch hold only this change, and do its commits follow the policy?** No unrelated change, no debug
-    leftover (`print`, `breakpoint()`), no generated or vendored file edited by hand, and no local file that must
-    never be committed (`.env`, `dev/kanidm/.env.kanidm`, `mise.local.toml`, `TODO.md`, `sbom.cdx.json`, keys, the
-    local state under `.claude/`). Each commit follows Conventional Commits, is signed and signed-off, cites the
-    `INV-*` IDs it touches, carries `Assisted-by:` when an AI wrote it and no `Co-Authored-By:`:
+    leftover (`print`, `breakpoint()`), no generated or vendored file edited by hand, no key or `.env` file, and no
+    file forced past `.gitignore` (`git ls-files -ci --exclude-standard` lists them). Check each commit against the
+    commit policy of `CLAUDE.md`, and that it cites the `INV-*` IDs it touches:
     `git log --format='%h %G? %s%n%(trailers:key=Signed-off-by,key=Assisted-by,key=Co-Authored-By)' <base>..HEAD`
     (`%G?` is `N` for an unsigned commit, and `E` for a signature that cannot be verified locally).
 
@@ -233,6 +213,8 @@ lead to verify, not a finding.
   breaks: a documentation gap, an unclear message, an optional hardening).
 - **Open hypothesis**: credible but not reproduced. Say what is missing to settle it.
 - **Dismissed**: the lead did not hold.
+- **Skill defect**: a reference of this skill that no longer exists, or that the spec now contradicts (ground rules).
+  It is about the skill, not the change, and never changes the verdict.
 
 ## 4. Verdict and report
 
@@ -255,6 +237,7 @@ Then:
 - the open hypotheses, only if they change the decision to open the pull request;
 - the dismissed leads only when their explanation helps the reviewer of the pull request;
 - the checks that ran and their results, and the checks that were skipped, with the reason;
+- the skill defects, if any: the stale reference and what the spec says now, so that the skill gets fixed;
 - the points for the description of the pull request: the `INV-*` IDs and spec sections touched, the risky areas, the
   open hypotheses, and what was not tested (for example RLS under a non-superuser role, the CSP in a browser, a real
   OIDC provider or Git remote).

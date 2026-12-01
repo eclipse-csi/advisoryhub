@@ -175,7 +175,9 @@ merging. Re-vendor by hand any time with `mise run update-vendor`.
 - Every commit is signed (`-S`) and signed-off (`-s`).
 - Cite the `INV-*` IDs your change touches in the commit message and PR
   description, and update the affected spec file(s) in the same commit/PR
-  (see [§1](#1-before-you-change-anything)).
+  (see [§1](#1-before-you-change-anything)), together with the hand-written
+  project skills of `.claude/skills/` that cite an `INV-*` ID, a file or a
+  symbol your change renames or removes.
 - AI-assisted commits carry an `Assisted-by: <agent>:<model>` trailer in the
   footer — e.g. `Assisted-by: Claude:claude-sonnet-4-6` — and never a
   `Co-Authored-By` trailer.

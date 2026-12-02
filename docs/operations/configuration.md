@@ -70,11 +70,11 @@ end-to-end setup. All endpoints come from your provider's discovery document.
 |---|---|---|
 | `OIDC_RP_CLIENT_ID` | *(empty)* | **Required.** Confidential-client id for this environment. |
 | `OIDC_RP_CLIENT_SECRET` | *(empty)* | **Secret. Required.** |
-| `OIDC_OP_AUTHORIZATION_ENDPOINT` | *(empty)* | **Required.** Browser-facing authorize URL. |
+| `OIDC_OP_AUTHORIZATION_ENDPOINT` | *(empty)* | **Required.** Browser-facing authorize URL. Its origin is also allowed in the CSP `form-action` (a form POST needing step-up or a fresh login redirects there). |
 | `OIDC_OP_TOKEN_ENDPOINT` | *(empty)* | **Required.** Server-to-server token exchange. |
 | `OIDC_OP_USER_ENDPOINT` | *(empty)* | **Required.** Userinfo endpoint. |
 | `OIDC_OP_JWKS_ENDPOINT` | *(empty)* | **Required.** Signing-key (JWKS) endpoint. |
-| `OIDC_OP_LOGOUT_ENDPOINT` | *(empty)* | Optional. The OP `end_session_endpoint` for RP-initiated logout; empty falls back to local-only logout. |
+| `OIDC_OP_LOGOUT_ENDPOINT` | *(empty)* | Optional. The OP `end_session_endpoint` for RP-initiated logout; empty falls back to local-only logout. Its origin is also allowed in the CSP `form-action`, which the redirect after the "Sign out" POST must pass. |
 | `OIDC_RP_SIGN_ALGO` | `RS256` | ID-token signature algorithm (dev Kanidm uses `ES256`). |
 | `OIDC_VERIFY_SSL` | `True` | Keep `True` in prod; dev sets `False` for Kanidm's self-signed cert. |
 | `OIDC_USE_PKCE` † | `True` | PKCE (`S256`); most modern providers require it. |
@@ -228,3 +228,6 @@ See [observability.md](./observability.md).
 > Security headers (`__Host-` cookies, HSTS, SSL redirect, `X-Frame-Options`,
 > nonce CSP, Permissions-Policy) are set in code (`base.py` / `prod.py`), not via
 > env vars — see [running-in-production.md §6](./running-in-production.md#6-security-hardening-checklist).
+> The one derived part is the CSP `form-action`: besides `'self'` it allows the
+> OIDC provider origin(s) of `OIDC_OP_LOGOUT_ENDPOINT` and
+> `OIDC_OP_AUTHORIZATION_ENDPOINT`.

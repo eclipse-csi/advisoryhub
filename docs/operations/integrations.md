@@ -40,6 +40,10 @@ admin status:
 for RP-initiated logout (AdvisoryHub stores the ID token so it can pass
 `id_token_hint`). Left empty, "Sign out" ends only the local session — and with a
 live SSO session at the provider the next protected page silently re-authenticates.
+The provider's origin is added to the CSP `form-action` automatically (from this
+endpoint and the authorization endpoint): Chromium/WebKit apply `form-action` to the
+redirect that follows the sign-out POST, and would otherwise block the hop to the
+provider.
 
 **Step-up.** Publishing (and GitHub-App changes) require a fresh re-login
 (`STEP_UP_REQUIRED`, within `STEP_UP_MAX_AGE_SECONDS`). The provider must honour

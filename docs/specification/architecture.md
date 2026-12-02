@@ -1132,7 +1132,17 @@ nonce-based `script-src 'strict-dynamic'` policy (plus `style-src 'self'` with n
 `'unsafe-inline'`, so no inline styles — htmx's indicator-`<style>` injection is
 disabled via `htmx.config.includeIndicatorStyles = false`) and a fixed
 `Permissions-Policy` are emitted by django-csp +
-`common.middleware.PermissionsPolicyMiddleware` (not env-tunable).
+`common.middleware.PermissionsPolicyMiddleware`; no env var tunes them, with one
+derived exception: `form-action` is `'self'` plus the OIDC provider's origin(s),
+taken from `OIDC_OP_LOGOUT_ENDPOINT` and `OIDC_OP_AUTHORIZATION_ENDPOINT` (scheme,
+host and port only — userinfo is dropped, and an endpoint whose host is not a
+valid CSP host source contributes nothing). Chromium and
+WebKit also apply `form-action` to the redirects that follow a form submission,
+and "Sign out" (a POST to `/oidc/logout/`) redirects to the provider's
+`end_session_endpoint` — with `'self'` alone the browser blocks that hop, the
+provider's SSO session survives, and the next protected page silently signs the
+user back in. A form POST needing (step-up) authentication likewise ends on the
+authorization endpoint.
 
 **Readiness probes.** `READYZ_INCLUDE_PUB_REPO` (default False — `git ls-remote`
 the pub repo) and `READYZ_INCLUDE_BROKER` (default False — probe the Celery broker)

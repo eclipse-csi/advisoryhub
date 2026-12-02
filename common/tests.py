@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import urlsplit
 
 import pytest
 from django.test import override_settings
@@ -273,6 +274,62 @@ def test_csp_header_and_nonce_match(client, setup):
     assert match, f"no nonce in CSP header: {csp!r}"
     nonce = match.group(1)
     assert f'nonce="{nonce}"'.encode() in r.content
+
+
+@pytest.mark.django_db
+def test_csp_form_action_allows_the_oidc_provider(client, setup, settings):
+    """Sign-out POSTs /oidc/logout/, which redirects to the OP's
+    end_session_endpoint (step-up likewise ends on its authorization
+    endpoint). form-action also governs redirects after a form submission in
+    Chromium/WebKit, so with 'self' alone the browser blocks the hop: the local
+    session ends but the OP's SSO session survives and the next protected page
+    logs the user straight back in. Both endpoint origins must be allowed —
+    the logout one above all."""
+    # Expected origins computed here, independently of the code under test.
+    logout, authorize = (
+        urlsplit(url)
+        for url in (settings.OIDC_OP_LOGOUT_ENDPOINT, settings.OIDC_OP_AUTHORIZATION_ENDPOINT)
+    )
+    logout_origin = f"{logout.scheme}://{logout.netloc}" if logout.netloc else None
+    authorize_origin = f"{authorize.scheme}://{authorize.netloc}" if authorize.netloc else None
+    if not logout_origin or logout_origin == authorize_origin:
+        pytest.skip(
+            "the environment overrides config.settings.test's OIDC endpoints: the logout "
+            "endpoint must be set, on another origin than the authorization endpoint"
+        )
+    client.force_login(setup["member"])
+    r = client.get(reverse("advisories:list"))
+    csp = r.headers.get("Content-Security-Policy") or r.headers.get(
+        "Content-Security-Policy-Report-Only", ""
+    )
+    match = re.search(r"form-action ([^;]+)", csp)
+    assert match, f"no form-action in CSP header: {csp!r}"
+    sources = match.group(1).split()
+    assert "'self'" in sources
+    assert logout_origin in sources
+    assert authorize_origin in sources
+
+
+def test_csp_form_action_origin_derivation():
+    """Only absolute http(s) endpoint URLs contribute an origin (port kept), and
+    only a valid CSP host source ever reaches the header."""
+    from config.settings.base import _origin
+
+    assert (
+        _origin("https://keycloak.localhost:9443/realms/x/protocol/openid-connect/logout")
+        == "https://keycloak.localhost:9443"
+    )
+    assert _origin("http://kc.svc:8080/realms/x") == "http://kc.svc:8080"
+    assert _origin("") is None
+    assert _origin("/oidc/logout/") is None
+    assert _origin("javascript:alert(1)") is None
+    # Userinfo is dropped: credentials never reach the CSP header.
+    assert _origin("https://client:secret@IdP.example:8443/logout") == "https://idp.example:8443"
+    # Not a valid CSP host source, or a malformed port: nothing is emitted.
+    assert _origin("https://idp.example; script-src */logout") is None
+    assert _origin("https://[::1]:8443/logout") is None
+    assert _origin("https://idp.example:abc/logout") is None
+    assert _origin("https://idp.example:99999/logout") is None
 
 
 @pytest.mark.django_db

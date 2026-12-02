@@ -121,7 +121,7 @@ x-django-env: &django-env
 
 services:
   postgres:
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_USER: advisoryhub
       POSTGRES_PASSWORD: advisoryhub
@@ -161,7 +161,7 @@ services:
   kanidm:
     # Pinned (not :latest) so Dependabot's docker-compose ecosystem can propose
     # bumps; dev/kanidm/setup.sh targets kanidmd 1.10.x.
-    image: kanidm/server:1.12.1
+    image: kanidm/server:1.12.2
     ports:
       - "8443:8443"
     volumes:
@@ -279,7 +279,7 @@ services:
       retries: 6
 
   grafana:
-    image: grafana/grafana:13.3.1
+    image: grafana/grafana:13.3.2
     profiles: ["observability"]
     environment:
       GF_SECURITY_ADMIN_USER: admin

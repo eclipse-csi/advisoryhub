@@ -1,0 +1,26 @@
+{{- if and .Values.grafana.enabled .Values.prometheus.enabled }}
+{{- /*
+Datasource of the bundled Grafana: the bundled Prometheus, under the uid the
+files/dashboards/ JSONs are rewritten to (metrics.grafanaDashboards.datasourceUid,
+"advisoryhub-prometheus" when that is empty). Loaded by Grafana's datasource
+sidecar (label grafana_datasource: "1").
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "advisoryhub.fullname" . }}-grafana-datasource
+  labels:
+    {{- include "advisoryhub.labels" . | nindent 4 }}
+    grafana_datasource: "1"
+data:
+  advisoryhub-prometheus.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: {{ default "advisoryhub-prometheus" .Values.metrics.grafanaDashboards.datasourceUid | quote }}
+        type: prometheus
+        access: proxy
+        url: {{ include "advisoryhub.prometheus.url" . | quote }}
+        isDefault: true
+        editable: false
+{{- end }}

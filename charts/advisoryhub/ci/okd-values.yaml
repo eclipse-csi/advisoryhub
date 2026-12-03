@@ -1,14 +1,24 @@
-# OKD/OpenShift persona: Route with edge TLS, restricted-v2 security contexts
-# (uid/fsGroup left to the SCC), full observability stack, NetworkPolicies,
-# existing Secrets, pinned publication host keys.
+# OKD/OpenShift production persona: Route with edge TLS, restricted-v2
+# security contexts (uid/fsGroup left to the SCC), full observability stack,
+# NetworkPolicies (incl. restricted egress), secrets synced from Vault by the
+# Vault Secrets Operator (env, key files, Valkey password), external
+# PostgreSQL (DATABASE_URL in Vault), pinned publication host keys, bundled
+# Valkey with its exporter.
 route:
   enabled: true
   host: advisoryhub.apps.okd.example.org
 
-secrets:
-  existingSecret: advisoryhub-env
-  files:
-    existingSecret: advisoryhub-keys
+# Production pins the release's cosign-signed digest (release notes); a
+# placeholder here, to render the repository:tag@digest reference.
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+vault:
+  enabled: true
+  authPath: auth/kubernetes-okd-prod-advisoryhub
+  role: okd-prod_advisoryhub_role
+  secretMount: csi
+  secretPath: advisoryhub/prod
 
 oidc:
   clientId: advisoryhub
@@ -43,6 +53,27 @@ metrics:
 
 networkPolicy:
   enabled: true
+  # Exercises the egress path (the bundled-Valkey rule is appended).
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              dns.operator.openshift.io/daemonset-dns: default
+      ports:
+        - port: 5353
+          protocol: UDP
+        - port: 5353
+          protocol: TCP
+
+valkey:
+  # `helm template` has no cluster to auto-detect OpenShift from.
+  targetPlatform: openshift
+  metrics:
+    enabled: true
+  auth:
+    # Filled by the chart's VaultStaticSecret (vault.valkeyPassword).
+    existingSecret: advisoryhub-valkey-credentials
 
 imagePullSecrets:
   - name: ghcr-pull

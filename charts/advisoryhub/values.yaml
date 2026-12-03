@@ -1,427 +1,853 @@
 # Default values for the AdvisoryHub chart.
 #
-# External prerequisites (this chart deploys NONE of them):
-#   - PostgreSQL (DATABASE_URL)            — the only stateful store
-#   - Valkey/Redis with maxmemory-policy noeviction (broker/results/cache)
+# Every value is documented with a `# --` comment: helm-docs renders them into
+# the Values table of README.md (`mise run helm-docs`; README.md is generated
+# from README.md.gotmpl — edit the template, never README.md).
+#
+# Backing services:
+#   - Valkey (broker/results/cache) is BUNDLED by default as the cloudpirates
+#     `valkey` subchart (see `valkey:` below); set valkey.enabled=false to use
+#     an external Valkey/Redis (maxmemory-policy noeviction) through the env
+#     Secret instead.
+#   - PostgreSQL — the only stateful store — is EXTERNAL by default
+#     (DATABASE_URL in the env Secret); postgres.enabled=true bundles the
+#     cloudpirates `postgres` subchart for dev/eval (see `postgres:` below).
+#   - the OIDC provider is EXTERNAL by default; keycloak.enabled=true bundles
+#     the cloudpirates `keycloak` subchart for dev/eval (see `keycloak:` below).
+#   - monitoring is the cluster's own by default (metrics.serviceMonitor /
+#     prometheusRule / grafanaDashboards); prometheus.enabled / grafana.enabled
+#     bundle a Prometheus and a Grafana with the files/ rules and dashboards
+#     for dev/eval (see `prometheus:` / `grafana:` below).
+# External prerequisites (this chart deploys NONE of them in production):
 #   - an OIDC provider (confidential client)
 #   - an SMTP relay (notifications)
 #   - the publication Git repository (SSH key or token)
 #
-# Secret material NEVER goes through these values in production — point
+# Secret material NEVER goes through these values in production — sync it
+# from Vault (vault.enabled, the Vault Secrets Operator) or point
 # secrets.existingSecret / secrets.files.existingSecret at Secrets you manage
 # (see the chart README for the expected keys).
 
 image:
+  # -- AdvisoryHub image — web, worker, beat and the migrate Job all run it.
   repository: ghcr.io/eclipse-csi/advisoryhub
-  # Defaults to the chart appVersion.
+  # -- Image tag.
+  # @default -- the chart `appVersion`
   tag: ""
+  # -- Image digest (`sha256:…`). When set the pods pull `repository:tag@digest` — the immutable, cosign-signed image of the release (its digest is in the release notes) — while the tag keeps the version readable. Empty: `repository:tag`.
+  digest: ""
+  # -- Image pull policy.
   pullPolicy: IfNotPresent
 
-# ghcr.io images for private repos need a pull secret.
-imagePullSecrets: []
-#  - name: ghcr-pull
+logging:
+  grafanaCollect:
+    # -- Label the app pods (web, worker, beat, migrate) `logging.grafana.com/collect: "true"`, the label a Grafana log collector (Grafana Alloy, k8s-monitoring) discovers pods by — set it on the bundled subcharts through their own `podLabels`.
+    enabled: false
 
+# -- Pull secrets — needed for ghcr.io images of a private repository, e.g. `[{name: ghcr-pull}]`.
+imagePullSecrets: []
+
+# -- Override the chart name in resource names.
 nameOverride: ""
+# -- Override the resource-name prefix (the release fullname).
 fullnameOverride: ""
 
 serviceAccount:
+  # -- Create the pods' ServiceAccount.
   create: true
-  # Defaults to the release fullname.
+  # -- ServiceAccount name.
+  # @default -- the release fullname
   name: ""
+  # -- ServiceAccount annotations.
   annotations: {}
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Pod security
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Defaults target OpenShift/OKD restricted-v2: leave runAsUser/runAsGroup/
 # fsGroup null so the SCC assigns them from the namespace range. On vanilla
 # Kubernetes set all three (e.g. 10001/0/0 — the image is built for an
 # arbitrary UID in group 0; fsGroup makes Secret-file mounts group-readable).
 podSecurityContext:
+  # -- Refuse to run a container as root.
   runAsNonRoot: true
+  # -- (int) Pod UID — leave `null` on OpenShift (the SCC assigns it); set it on vanilla Kubernetes, e.g. `10001`.
+  # @default -- `null` (SCC-assigned)
   runAsUser: null
+  # -- (int) Pod GID — `null` on OpenShift; `0` on vanilla Kubernetes (the image runs as any UID in group 0).
+  # @default -- `null` (SCC-assigned)
   runAsGroup: null
+  # -- (int) fsGroup — `null` on OpenShift; `0` on vanilla Kubernetes, which makes the Secret-file mounts group-readable.
+  # @default -- `null` (SCC-assigned)
   fsGroup: null
+  # -- Pod seccomp profile.
   seccompProfile:
     type: RuntimeDefault
 
 containerSecurityContext:
+  # -- Forbid privilege escalation.
   allowPrivilegeEscalation: false
+  # -- Linux capabilities (all dropped).
   capabilities:
     drop: ["ALL"]
-  # The image supports this (writes go to /tmp and the metrics emptyDir; the
-  # entrypoint registers the arbitrary UID through nss_wrapper in /tmp).
+  # -- Read-only root filesystem. The image supports it: writes go to the `/tmp` and metrics emptyDirs, and the entrypoint registers the arbitrary UID through nss_wrapper in `/tmp`.
   readOnlyRootFilesystem: true
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Django / app-wide configuration (non-secret; rendered into the ConfigMap)
-# ---------------------------------------------------------------------------
+# ===========================================================================
 django:
-  # Hostnames the app serves. Empty → derived from route.host / ingress.hosts.
+  # -- Hostnames the app serves (`DJANGO_ALLOWED_HOSTS`). Override only if you know why — decoupling them from the exposure produces opaque CSRF 403s.
+  # @default -- derived from `route.host` / `ingress.hosts`
   allowedHosts: []
-  # CSRF origins. Empty → https://<host> for each derived host.
+  # -- CSRF origins (`CSRF_TRUSTED_ORIGINS`).
+  # @default -- `https://<host>` for each derived host
   csrfTrustedOrigins: []
-  # Absolute-URL base for links in notification emails.
-  # Empty → https://<primary host>.
+  # -- Absolute-URL base for links in notification emails (`ADVISORYHUB_BASE_URL`).
+  # @default -- `https://<primary host>`
   baseUrl: ""
+  # -- `DJANGO_TIME_ZONE`.
   timeZone: UTC
+  # -- `LOG_LEVEL` (logs are JSON).
   logLevel: INFO
-  # TLS terminates at the Route/Ingress → trust its X-Forwarded-Proto.
+  # -- Trust the Route/Ingress `X-Forwarded-Proto` — TLS terminates there (`USE_X_FORWARDED_PROTO`).
   useXForwardedProto: true
-  # Proxy depth in front of the app (per-IP rate limits / audit IPs).
+  # -- Proxy depth in front of the app, for per-IP rate limits and audit IPs (`TRUSTED_PROXY_COUNT`).
   trustedProxyCount: 1
 
 oidc:
-  # Client id may live here or in the env Secret (key OIDC_RP_CLIENT_ID);
-  # the ConfigMap omits it when empty. The client SECRET always comes from
-  # the env Secret.
+  # -- `OIDC_RP_CLIENT_ID` — here or in the env Secret, not both; the ConfigMap omits it when empty. The client secret is never a value: env Secret, Vault, an `extraEnv` `secretKeyRef`, or generated with the bundled Keycloak (see [OIDC provider](#oidc-provider-oidc)).
   clientId: ""
+  # -- `OIDC_OP_AUTHORIZATION_ENDPOINT` — opened by the browser: a public URL.
+  # @default -- derived from the bundled Keycloak when `keycloak.enabled`
   authorizationEndpoint: ""
+  # -- `OIDC_OP_TOKEN_ENDPOINT` — called by the pods: may be an in-cluster URL.
+  # @default -- derived from the bundled Keycloak when `keycloak.enabled`
   tokenEndpoint: ""
+  # -- `OIDC_OP_USER_ENDPOINT` (userinfo) — called by the pods: may be an in-cluster URL.
+  # @default -- derived from the bundled Keycloak when `keycloak.enabled`
   userEndpoint: ""
+  # -- `OIDC_OP_JWKS_ENDPOINT` — called by the pods: may be an in-cluster URL.
+  # @default -- derived from the bundled Keycloak when `keycloak.enabled`
   jwksEndpoint: ""
+  # -- `OIDC_OP_LOGOUT_ENDPOINT` — the provider's `end_session_endpoint`, opened by the browser; empty ends only the local session.
+  # @default -- derived from the bundled Keycloak when `keycloak.enabled`
   logoutEndpoint: ""
+  # -- `OIDC_RP_SIGN_ALGO` — the provider's ID-token signing algorithm.
   signAlgo: RS256
+  # -- `OIDC_GROUP_CLAIM` — values must be SPN-form `name@domain` (INV-OIDC-4): suffix the groups on providers emitting bare names, such as Keycloak.
   groupClaim: groups
+  # -- `OIDC_ADMIN_GROUP` — members are global admins.
   adminGroup: advisoryhub-security
+  # -- Realm of the bundled Keycloak (`keycloak.enabled`) the empty endpoints above are derived from: browser-facing ones from `keycloak.keycloak.hostname`, server-to-server ones from the in-cluster Service.
+  keycloakRealm: advisoryhub
 
 email:
+  # -- `EMAIL_BACKEND`.
   backend: django.core.mail.backends.smtp.EmailBackend
+  # -- `DEFAULT_FROM_EMAIL`.
   defaultFrom: "AdvisoryHub <noreply@example.org>"
+  # -- SMTP relay (`EMAIL_HOST`); empty omits all SMTP settings. `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` belong in the env Secret.
   host: ""
+  # -- `EMAIL_PORT`.
   port: 587
+  # -- `EMAIL_USE_TLS` (STARTTLS).
   useTls: true
+  # -- `EMAIL_USE_SSL` (implicit TLS).
   useSsl: false
-  # EMAIL_HOST_USER / EMAIL_HOST_PASSWORD belong in the env Secret.
 
 pubRepo:
-  # e.g. git@github.com:example/advisories.git (ssh) or https://… (token)
+  # -- Publication repository (`PUB_REPO_URL`), e.g. `git@github.com:example/advisories.git` (ssh) or `https://…` (token).
   url: ""
+  # -- `PUB_REPO_BRANCH`.
   branch: main
-  # ssh | token. ssh reads the key from the files Secret; token reads
-  # PUB_REPO_TOKEN from the env Secret.
+  # -- `ssh` (key from the key-files Secret) or `token` (`PUB_REPO_TOKEN` from the env Secret) — `PUB_REPO_AUTH`.
   auth: ssh
+  # -- `PUB_COMMIT_AUTHOR_NAME`.
   commitAuthorName: AdvisoryHub Bot
+  # -- `PUB_COMMIT_AUTHOR_EMAIL`.
   commitAuthorEmail: advisoryhub-bot@example.org
+  # -- `PUB_OSV_PATH_TEMPLATE`.
   osvPathTemplate: "osv/{year}/{advisory_id}.json"
+  # -- `PUB_CSAF_PATH_TEMPLATE`.
   csafPathTemplate: "csaf/{year}/{advisory_id}.json"
+  # -- `PUB_CVE_PATH_TEMPLATE`.
   cvePathTemplate: "cves/{year}/{bucket}/{cve_id}.json"
-  # REQUIRED before publishing CVE-assigned advisories (the EF CNA org UUID).
+  # -- `PUB_CVE_ASSIGNER_ORG_ID` — the EF CNA org UUID, REQUIRED before publishing CVE-assigned advisories.
   cveAssignerOrgId: ""
+  # -- `PUB_CVE_ASSIGNER_SHORT_NAME`.
   cveAssignerShortName: eclipse
-  # Optional ssh_known_hosts content (e.g. `ssh-keyscan github.com`). Mounted
-  # at /etc/ssh/ssh_known_hosts: first contact is then verified instead of
-  # trusted via StrictHostKeyChecking=accept-new.
+  # -- Optional `ssh_known_hosts` content (e.g. `ssh-keyscan github.com`), mounted at `/etc/ssh/ssh_known_hosts`: first contact is then verified instead of trusted via `StrictHostKeyChecking=accept-new`.
   knownHosts: ""
 
 ghsa:
+  # -- GitHub Security Advisories integration (`GHSA_FEATURE_ENABLED`). Private key: key-files Secret (`github-app-private-key`); webhook secret: env Secret (`GITHUB_APP_WEBHOOK_SECRET`).
   enabled: false
+  # -- GitHub App id (`GITHUB_APP_ID`).
   appId: 0
+  # -- `GITHUB_APP_API_BASE_URL`.
   apiBaseUrl: https://api.github.com
-  # Private key: files Secret (key github-app-private-key);
-  # webhook secret: env Secret (GITHUB_APP_WEBHOOK_SECRET).
 
 pmi:
+  # -- `PMI_API_BASE_URL`.
   apiBaseUrl: https://projects.eclipse.org/api
+  # -- `PMI_SYNC_INTERVAL_HOURS`.
   syncIntervalHours: 6
 
 rosterSync:
+  # -- Security-team roster sync (`PMI_ROSTER_SYNC_ENABLED`). `ECLIPSE_API_CLIENT_ID` / `_SECRET` belong in the env Secret.
   enabled: false
+  # -- `PMI_ROSTER_SYNC_INTERVAL_HOURS`.
   intervalHours: 24
+  # -- `ECLIPSE_API_BASE_URL`.
   eclipseApiBaseUrl: https://api.eclipse.org
+  # -- `ECLIPSE_API_TOKEN_URL`.
   tokenUrl: https://auth.eclipse.org/auth/realms/eclipse/protocol/openid-connect/token
+  # -- `ECLIPSE_API_SCOPE` (omitted when empty).
   scope: ""
-  # ECLIPSE_API_CLIENT_ID / _SECRET belong in the env Secret.
 
 similarity:
-  # LLM-assisted duplicate detection. When enabled, advisory content
-  # (potentially embargoed) is sent to the configured LLM provider on every
-  # check; for on-prem inference set provider: openai and point baseUrl at a
-  # local OpenAI-compatible server (Ollama, vLLM, LM Studio).
+  # -- LLM-assisted duplicate detection (`SIMILARITY_CHECK_ENABLED`). Enabling it sends advisory content — potentially embargoed — to the configured provider on every check (INV-SIM-2). `SIMILARITY_LLM_API_KEY` belongs in the env Secret.
   enabled: false
-  provider: anthropic # anthropic | openai
+  # -- `anthropic` or `openai` (any OpenAI-compatible endpoint) — `SIMILARITY_LLM_PROVIDER`.
+  provider: anthropic
+  # -- `SIMILARITY_LLM_MODEL`.
   model: claude-opus-4-8
+  # -- `SIMILARITY_LLM_BASE_URL` — e.g. a local OpenAI-compatible server (Ollama, vLLM, LM Studio) for on-prem inference.
   baseUrl: ""
+  # -- `SIMILARITY_LLM_TIMEOUT` (seconds).
   timeout: 120
+  # -- `SIMILARITY_CANDIDATE_LIMIT`.
   candidateLimit: 60
+  # -- `SIMILARITY_MIN_CONFIDENCE`.
   minConfidence: 20
-  # SIMILARITY_LLM_API_KEY belongs in the env Secret.
 
 intake:
+  # -- Close the public report form (`INTAKE_DISABLED`). `ALTCHA_HMAC_KEY` (captcha) belongs in the env Secret.
   disabled: false
+  # -- `INTAKE_REPORT_RETENTION_DAYS`.
   retentionDays: 365
+  # -- `RATELIMIT_INTAKE_ANON`.
   ratelimitAnon: 5/h
+  # -- `RATELIMIT_INTAKE_USER`.
   ratelimitUser: 20/h
-  # ALTCHA_HMAC_KEY (captcha challenge signing) belongs in the env Secret.
 
 audit:
+  # -- `AUDIT_ACCESS_LOG_RETENTION_DAYS`.
   accessLogRetentionDays: 90
+  # -- `AUDIT_ACCESS_LOG_RETENTION_ENABLED`.
   accessLogRetentionEnabled: true
 
 sentry:
-  # SENTRY_DSN belongs in the env Secret; empty DSN disables Sentry.
+  # -- `SENTRY_ENVIRONMENT`. `SENTRY_DSN` belongs in the env Secret; an empty DSN disables Sentry.
   environment: production
+  # -- `SENTRY_TRACES_SAMPLE_RATE`.
   tracesSampleRate: "0"
 
 readyz:
-  # Probe the Celery broker from /readyz. The repo docs recommend it, but it
-  # couples web readiness to Valkey: a broker outage then pulls web pods out
-  # of rotation entirely.
+  # -- Probe the Celery broker from `/readyz` (`READYZ_INCLUDE_BROKER`) — couples web readiness to Valkey: a broker outage pulls every web pod out of rotation.
   includeBroker: true
-  # git ls-remote of the publication repo on every probe — egress + key needed
-  # on web pods; keep off unless you accept that.
+  # -- `git ls-remote` the publication repo on every probe (`READYZ_INCLUDE_PUB_REPO`) — needs egress and the key on web pods.
   includePubRepo: false
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Secrets
-# ---------------------------------------------------------------------------
+# ===========================================================================
 secrets:
-  # PRODUCTION PATH: name of an existing Secret applied via envFrom to every
-  # pod. Expected/possible keys (see README): DJANGO_SECRET_KEY, DATABASE_URL,
-  # CELERY_BROKER_URL, CELERY_RESULT_BACKEND, CACHE_URL, OIDC_RP_CLIENT_ID,
-  # OIDC_RP_CLIENT_SECRET, PUB_REPO_TOKEN, GITHUB_APP_WEBHOOK_SECRET,
-  # ECLIPSE_API_CLIENT_ID, ECLIPSE_API_CLIENT_SECRET, SENTRY_DSN,
-  # ALTCHA_HMAC_KEY, EMAIL_HOST_USER,
-  # EMAIL_HOST_PASSWORD, PMI_API_TOKEN, SIMILARITY_LLM_API_KEY.
+  # -- PRODUCTION PATH (alternative: `vault.enabled`): existing Secret applied with `envFrom` to every pod. Keys: see [The two-Secret contract](#the-two-secret-contract).
   existingSecret: ""
-  # Dev/eval convenience: render `values` below into a chart-managed Secret.
-  # Anything in a values file ends up in your release history — use
-  # existingSecret in production.
+  # -- Dev/eval only: render `secrets.values` into a chart-managed Secret — secret material in values files ends up in the release history.
   create: false
+  # -- Env-var → value map for `secrets.create`, e.g. `{DJANGO_SECRET_KEY: "…"}`.
   values: {}
-  #  DJANGO_SECRET_KEY: "…"
-  #  DATABASE_URL: "postgres://…"
 
   # Key files mounted read-only at `mountPath`; the ConfigMap points
   # PUB_REPO_SSH_KEY_PATH / GITHUB_APP_PRIVATE_KEY_PATH at them.
   files:
-    # Existing Secret with keys `pub-repo-ssh-key` and/or
-    # `github-app-private-key`.
+    # -- Existing Secret with keys `pub-repo-ssh-key` and/or `github-app-private-key`.
     existingSecret: ""
+    # -- Dev/eval only: render the two keys below into a chart-managed Secret.
     create: false
+    # -- Publication SSH private key, for `files.create`.
     pubRepoSshKey: ""
+    # -- GitHub App private key (PEM), for `files.create`.
     githubAppPrivateKey: ""
+    # -- Mount path of the key files in web and worker.
     mountPath: /etc/advisoryhub/keys
-    # 0440, not 0400: files in Secret volumes are root-owned; the arbitrary
-    # runtime UID reads them via the fsGroup the SCC assigns. ssh's strict
-    # key-permission check only applies to keys owned by the calling UID.
+    # -- (int) File mode — `0440`, not `0400`: Secret-volume files are root-owned and the arbitrary runtime UID reads them through the fsGroup (ssh's key-permission check only applies to keys the caller owns).
+    # @default -- `0440`
     defaultMode: 0440
 
-# Extra environment for every container (web, worker, beat, migrate).
+# -- Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name (the env map's, the bundled subcharts' URLs/credentials), keeping its position.
 extraEnv: []
-#  - name: SOME_FLAG
-#    value: "True"
+# -- Extra `envFrom` sources for every container, e.g. `[{secretRef: {name: another-secret}}]`.
 extraEnvFrom: []
-#  - secretRef:
-#      name: another-secret
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Bundled Valkey (cloudpirates/valkey subchart — Celery broker, results, cache)
+# ===========================================================================
+# Every key below is a value of the subchart itself (its own values.yaml is
+# the reference); only the overrides AdvisoryHub depends on are set here.
+#
+# When enabled, web/worker/beat get CELERY_BROKER_URL (/0),
+# CELERY_RESULT_BACKEND (/1) and CACHE_URL (/2) as container `env` built from
+# the subchart's Service, the password coming from its Secret through a
+# secretKeyRef ($(VALKEY_PASSWORD) expansion) — it never lands in the
+# ConfigMap or the pod spec. Container `env` beats `envFrom`, so these URLs win
+# over the same keys in the env Secret. The migrate hook Job gets none:
+# migrations need neither the broker nor the cache, and at pre-install the
+# subchart's Secret does not exist yet.
+#
+# Set enabled: false to run against an external Valkey/Redis — managed, TLS
+# (rediss://) — and put the three URLs in the env Secret.
+valkey:
+  # -- Deploy the bundled Valkey ([cloudpirates `valkey` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)) and wire the broker, results and cache URLs into web, worker and beat. `false`: the three URLs come from the env Secret (external Valkey/Redis with `noeviction`).
+  enabled: true
+  # -- `standalone` only — the app speaks plain `redis://` to one endpoint; the chart refuses Sentinel, external replicas and TLS (use an external Valkey for those).
+  architecture: standalone
+  auth:
+    # -- Required by this chart (refused when `false`).
+    enabled: true
+    # -- Leave empty: the subchart generates a random 32-char alphanumeric password and keeps it across upgrades through `lookup` — NOT in a GitOps render, which regenerates it (use Vault there).
+    password: ""
+    # -- Secret holding the password (URL-safe characters only — it is embedded in `redis://` URLs). With `vault.valkeyPassword`, `<release>-valkey-credentials` (the chart tells you).
+    existingSecret: ""
+    # -- Key of the password in `existingSecret`.
+    existingSecretPasswordKey: password
+  config:
+    # -- LOAD-BEARING (architecture.md §6.1): an eviction would silently drop broker messages and rate-limit/maintenance keys. The subchart defaults to `allkeys-lru`; the chart refuses anything but `noeviction`.
+    maxMemoryPolicy: noeviction
+    # -- Below the memory limit, with headroom for the RDB fork: when full, Valkey rejects writes (visible errors) instead of being OOM-killed.
+    maxMemory: 256mb
+  persistence:
+    # -- Keep queued tasks across a pod restart — Valkey stays ephemeral, the durable state lives in PostgreSQL (nothing to back up).
+    enabled: true
+    # -- Volume size (the RDB snapshot is tiny).
+    size: 1Gi
+  # -- Valkey resources (`maxMemory` must stay below the limit).
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  # -- Merged into the subchart's (fsGroup 1000, UID 999/1000). On OpenShift the subchart drops the fixed UID/GID/fsGroup itself so restricted-v2 assigns them — detected from the `route.openshift.io` API at install, or forced with `valkey.targetPlatform: openshift` (offline `helm template`).
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  metrics:
+    # -- `redis_exporter` sidecar (port 9121). Requires `networkPolicy.enabled` (refused otherwise): its `/scrape?target=` endpoint authenticates to any target with the Valkey password, so only `networkPolicy.monitoringPeers` may reach it.
+    enabled: false
+
+# ===========================================================================
+# Bundled PostgreSQL (cloudpirates/postgres subchart) — DEV/EVAL ONLY
+# ===========================================================================
+# Off by default: production points DATABASE_URL (env Secret / Vault) at a
+# real, backed-up PostgreSQL. Every key below is a value of the subchart.
+#
+# When enabled, web/worker/beat/migrate get DATABASE_URL as container `env`
+# (it wins over the env Secret), connecting as customUser: a non-superuser
+# role created at initdb that owns its database — so FORCE ROW LEVEL
+# SECURITY applies (INV-CONF-2) and the trusted pg_trgm extension can be
+# created by the migrations. User, password and database are read from the
+# subchart's customUser Secret ($(…) expansion). On first install the migrate
+# Job is then created with the release (the database does not exist at
+# pre-install): it waits for PostgreSQL to accept connections, and the app
+# pods wait for the migrations. Enable it at install time — switching an
+# existing release to it is a data migration.
+postgres:
+  # -- DEV/EVAL ONLY — deploy a PostgreSQL ([cloudpirates `postgres` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres)) and wire `DATABASE_URL`. Single instance, no TLS, no backups; production keeps PostgreSQL external.
+  enabled: false
+  customUser:
+    # -- Application role — required by this chart (a superuser is never subject to row-level security, INV-CONF-2). Its password is generated into `<release>-postgres-custom-user-credentials` and kept across upgrades, or set `postgres.customUser.existingSecret` (keys `CUSTOM_USER`, `CUSTOM_DB`, `CUSTOM_PASSWORD`; URL-safe password).
+    name: advisoryhub
+    # -- Database owned by the application role.
+    database: advisoryhub
+  persistence:
+    # -- Persist the data — the PVC is the only copy.
+    enabled: true
+    # -- Volume size.
+    size: 8Gi
+  # -- PostgreSQL resources.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  # -- Merged into the subchart's (fsGroup/UID 999); dropped by the subchart itself on OpenShift (see `valkey.podSecurityContext`).
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
+
+# ===========================================================================
+# Bundled Keycloak (cloudpirates/keycloak subchart) — DEV/EVAL ONLY
+# ===========================================================================
+# Off by default: production uses an external identity provider. Every key
+# below is a value of the subchart.
+#
+# When enabled: Keycloak runs start-dev with an ephemeral database and
+# re-imports its realm at every start from keycloak.realm.configFile — never
+# shipped with this chart (it holds demo credentials): the minikube deployment
+# passes dev/keycloak/realm.json with --set-file. Empty oidc.*Endpoint values
+# are derived (oidc.keycloakRealm). The chart generates the OIDC client secret
+# into <keycloak fullname>-oidc-client, read by Keycloak (the realm's
+# ${OIDC_RP_CLIENT_SECRET} placeholder, extraEnvVars below) and by the web
+# pods (OIDC_RP_CLIENT_SECRET — it wins over the env Secret). Exposure is the
+# subchart's own Ingress (keycloak.ingress.*) or Gateway API route.
+keycloak:
+  # -- DEV/EVAL ONLY — deploy Keycloak ([cloudpirates `keycloak` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/keycloak)) as the OIDC provider and wire its endpoints and client secret into the app. Ephemeral (realm re-imported at every start), single instance; production uses an external identity provider.
+  enabled: false
+  image:
+    # -- Keycloak image pull policy (the subchart pins the tag by digest).
+    imagePullPolicy: IfNotPresent
+  keycloak:
+    # -- `start-dev` — embedded dev-file database in the pod's emptyDir: the realm imported at every start is the whole configuration.
+    production: false
+    # -- REQUIRED: Keycloak's public URL as the browser reaches it, e.g. `https://keycloak.example.org` — the token issuer and the base of the derived authorization/logout endpoints.
+    hostname: ""
+    # -- Trust the ingress controller's `X-Forwarded-*` headers.
+    proxyHeaders: xforwarded
+    # -- `--hostname-backchannel-dynamic=true` lets the pods call token/userinfo/JWKS on the in-cluster Service while tokens keep the public issuer — keep it when adding arguments.
+    extraArgs:
+      - --hostname-backchannel-dynamic=true
+  database:
+    # -- No `--db` flags: start-dev's own dev-file database.
+    type: ""
+  postgres:
+    # -- The subchart's own PostgreSQL — not needed with the dev-file database.
+    enabled: false
+  realm:
+    # -- Import the realm at every start (required by this chart).
+    import: true
+    # -- REQUIRED (or `keycloak.realm.existingSecret`, key `realm.json`): the realm JSON, never shipped with the chart — e.g. `--set-file keycloak.realm.configFile=dev/keycloak/realm.json`. Its `${OIDC_RP_CLIENT_SECRET}` placeholder resolves to the generated client secret. The subchart also copies it into a ConfigMap: use `existingSecret` for a realm holding real credentials.
+    configFile: ""
+  # -- Keycloak env: resolves the realm's `${OIDC_RP_CLIENT_SECRET}` from the chart-generated client secret — keep this entry when adding variables.
+  extraEnvVars:
+    - name: OIDC_RP_CLIENT_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: '{{ include "keycloak.fullname" . }}-oidc-client'
+          key: OIDC_RP_CLIENT_SECRET
+  # -- Keycloak resources (a JVM; its heap is sized from the memory limit).
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+# ===========================================================================
+# Bundled Prometheus (prometheus-community/prometheus subchart) — DEV/EVAL
+# ===========================================================================
+# Off by default: production scrapes with the cluster's own Prometheus
+# (metrics.serviceMonitor / metrics.prometheusRule). Every key below is a value
+# of the subchart. Only the server is deployed. Its whole configuration comes
+# from this chart (templates/prometheus-config.yaml, ConfigMap
+# <release>-<server.configMapOverrideName>): the scrape jobs advisoryhub-web
+# (web pods, /metrics) and advisoryhub-worker (the worker exporter) — the job
+# names the rules and dashboards select on — plus files/prometheus-rules.yaml.
+# Service discovery is limited to the release namespace through a RoleBinding
+# to the built-in `view` ClusterRole: no ClusterRole is created.
+prometheus:
+  # -- DEV/EVAL — deploy a Prometheus server ([prometheus-community chart](https://github.com/prometheus-community/helm-charts/tree/main/charts/prometheus)) scraping web and the worker with the bundled alert rules. Production uses the cluster's monitoring (`metrics.serviceMonitor`, `metrics.prometheusRule`).
+  enabled: false
+  alertmanager:
+    # -- No Alertmanager: firing alerts show in Prometheus /alerts and Grafana.
+    enabled: false
+  kube-state-metrics:
+    # -- Not needed for the AdvisoryHub dashboards.
+    enabled: false
+  prometheus-node-exporter:
+    # -- Not needed (and a privileged DaemonSet).
+    enabled: false
+  prometheus-pushgateway:
+    # -- Not needed.
+    enabled: false
+  server:
+    # -- The server's config ConfigMap is `<release>-<this>`, rendered by this chart (scrape jobs + rules) — keep it set.
+    configMapOverrideName: prometheus-config
+    # -- Namespaced service discovery: only the release namespace…
+    releaseNamespace: true
+    # -- …through a RoleBinding to this existing ClusterRole (the built-in read-only `view`).
+    useExistingClusterRoleName: view
+    # -- TSDB retention.
+    retention: 7d
+    persistentVolume:
+      # -- Keep the TSDB across restarts.
+      enabled: true
+      # -- Volume size.
+      size: 2Gi
+    # -- Prometheus resources.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
+
+# ===========================================================================
+# Bundled Grafana (grafana-community/grafana subchart) — DEV/EVAL
+# ===========================================================================
+# Off by default: production loads the dashboards into its own Grafana
+# (metrics.grafanaDashboards). Every key below is a value of the subchart.
+# When enabled, the files/dashboards/ ConfigMaps are rendered (as with
+# metrics.grafanaDashboards.enabled) and its sidecars load them, plus — with
+# the bundled Prometheus — a datasource ConfigMap pointing at it under the uid
+# the dashboards use (metrics.grafanaDashboards.datasourceUid). Without the
+# bundled Prometheus, declare the datasource yourself (grafana.datasources).
+grafana:
+  # -- DEV/EVAL — deploy Grafana ([grafana-community chart](https://github.com/grafana-community/helm-charts/tree/main/charts/grafana)) with the bundled dashboards (and the bundled Prometheus as datasource). Production uses its own Grafana (`metrics.grafanaDashboards`).
+  enabled: false
+  rbac:
+    # -- Keep `false`: the subchart's own Role would let Grafana's ServiceAccount read every Secret of the namespace as well (env Secret, key files, database and Valkey passwords). The chart renders instead a Role limited to the ConfigMaps of the release namespace, bound to that ServiceAccount (`templates/grafana-rbac.yaml`).
+    create: false
+    # -- Only with `create: true`: a namespaced Role, not a ClusterRole.
+    namespaced: true
+  sidecar:
+    dashboards:
+      # -- Load the `grafana_dashboard: "1"` ConfigMaps (files/dashboards/).
+      enabled: true
+      # -- Label selecting the dashboard ConfigMaps.
+      label: grafana_dashboard
+      # -- Its value.
+      labelValue: "1"
+      # -- Watch ConfigMaps only — the subchart's default `both` would also watch Secrets, which the chart's Role does not grant.
+      resource: configmap
+    datasources:
+      # -- Load the `grafana_datasource: "1"` ConfigMap (the bundled Prometheus).
+      enabled: true
+      # -- Label selecting the datasource ConfigMaps.
+      label: grafana_datasource
+      # -- Its value.
+      labelValue: "1"
+      # -- Watch ConfigMaps only (see `dashboards.resource`).
+      resource: configmap
+  # -- Grafana resources.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  testFramework:
+    # -- No `helm test` pod of the subchart (the chart's own `tests` covers the app).
+    enabled: false
+
+# ===========================================================================
+# Vault Secrets Operator (secrets from the secrets manager)
+# ===========================================================================
+# Requires the Vault Secrets Operator (secrets.hashicorp.com CRDs) and a Vault
+# Kubernetes auth role bound to serviceAccountName — the eclipse-csi otterdog
+# chart's pattern. Mutually exclusive with secrets.existingSecret /
+# secrets.create (and their files.* twins). The chart then renders:
+#   VaultAuth <fullname>-vault-auth (kubernetes method)
+#   VaultStaticSecret → Secret <fullname>-env   (envFrom): the env-var names
+#     of the README's env-Secret table (+ extraEnvKeys), copied VERBATIM from
+#     Vault — store them under those names (DJANGO_SECRET_KEY, DATABASE_URL,
+#     OIDC_RP_CLIENT_SECRET, …); absent optional keys stay unset.
+#   VaultStaticSecret → Secret <fullname>-keys  (key files), only when needed:
+#     PUB_REPO_SSH_KEY → pub-repo-ssh-key (pubRepo.auth: ssh),
+#     GITHUB_APP_PRIVATE_KEY → github-app-private-key (ghsa.enabled).
+#   VaultStaticSecret → Secret <release>-valkey-credentials (valkeyPassword):
+#     VALKEY_PASSWORD, for the bundled Valkey.
+# All keys live at <secretMount>/<secretPath> (KV v2). Since VSO creates the
+# env Secret after Helm applies the release, the first install creates the
+# migrate Job with the release (it starts once the Secret exists) and the app
+# pods wait for the migrations.
+vault:
+  # -- Sync the secrets from Vault through the Vault Secrets Operator — see [Secrets from Vault](#secrets-from-vault-vault). Mutually exclusive with `secrets.existingSecret` / `secrets.create`.
+  enabled: false
+  # -- Vault Kubernetes auth path, e.g. `auth/kubernetes-<instance>-<env>-<namespace>`.
+  authPath: ""
+  # -- Vault role, e.g. `<instance>-<env>_<namespace>_role`.
+  role: ""
+  # -- ServiceAccount (in the release namespace) the Vault role is bound to.
+  serviceAccountName: secrets-manager-sa
+  # -- VaultConnection to use.
+  # @default -- the operator's default connection
+  vaultConnectionRef: ""
+  # -- KV v2 mount, e.g. `csi`.
+  secretMount: ""
+  # -- Path inside the mount, e.g. `advisoryhub/prod`.
+  secretPath: ""
+  operator:
+    # -- How often VSO re-reads Vault.
+    refreshAfter: 30s
+  # -- Restart the consuming workloads when VSO writes a changed Secret (rotation without `kubectl rollout restart`).
+  rolloutRestart: true
+  # -- Source the bundled Valkey's password from Vault (`VALKEY_PASSWORD`) instead of the subchart's generated one — set `valkey.auth.existingSecret: <release>-valkey-credentials` alongside.
+  valkeyPassword: true
+  # -- Additional env-var names to copy from Vault into the env Secret (any setting of docs/operations/configuration.md).
+  extraEnvKeys: []
+
+# ===========================================================================
 # Workloads
-# ---------------------------------------------------------------------------
+# ===========================================================================
 web:
+  # -- web (gunicorn) replicas.
   replicaCount: 2
-  # Exported as WEB_CONCURRENCY (gunicorn's native worker-count knob).
+  # -- gunicorn workers per pod (`WEB_CONCURRENCY`).
   gunicornWorkers: 4
+  # -- web resources.
   resources:
     requests:
       cpu: 250m
       memory: 512Mi
     limits:
       memory: 1Gi
-  # /tmp emptyDir (HOME, scratch).
+  # -- Size limit of the `/tmp` emptyDir (HOME, scratch).
   tmpSizeLimit: 256Mi
   # prometheus_client multiprocess dir — an emptyDir is empty-at-boot by
   # construction, exactly what gunicorn multiprocess metrics need.
   prometheusMultiprocDir:
+    # -- `PROMETHEUS_MULTIPROC_DIR` (web only — on the worker it would corrupt the single-process exporter).
     path: /run/prometheus
+    # -- Size limit of its emptyDir.
     sizeLimit: 64Mi
+  # Probes send an explicit Host header (kubelet uses the pod IP, which
+  # ALLOWED_HOSTS would reject with a 400), defaulting to the primary host.
   probes:
-    # Probes send an explicit Host header (kubelet uses the pod IP, which
-    # ALLOWED_HOSTS would reject with a 400). Defaults to the primary host.
+    # -- `/healthz` liveness probe.
     liveness:
       initialDelaySeconds: 5
       periodSeconds: 10
       timeoutSeconds: 3
       failureThreshold: 3
+    # -- `/readyz` readiness probe (database, cache and — `readyz.*` — broker / publication repo).
     readiness:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 3
+    # -- Startup probe.
     startup:
       periodSeconds: 5
       failureThreshold: 30
   pdb:
-    # Rendered only when more than one replica can exist.
+    # -- PodDisruptionBudget, rendered only when more than one replica can exist.
     enabled: true
+    # -- PDB `minAvailable`.
     minAvailable: 1
   autoscaling:
+    # -- HorizontalPodAutoscaler (replaces `replicaCount`).
     enabled: false
+    # -- HPA minimum replicas.
     minReplicas: 2
+    # -- HPA maximum replicas.
     maxReplicas: 6
+    # -- HPA CPU target.
     targetCPUUtilizationPercentage: 75
+  # -- Grace period for in-flight requests.
   terminationGracePeriodSeconds: 60
+  # -- web pod annotations.
   podAnnotations: {}
+  # -- web pod labels.
   podLabels: {}
+  # -- web nodeSelector.
   nodeSelector: {}
+  # -- web tolerations.
   tolerations: []
+  # -- web affinity.
   affinity: {}
+  # -- Soft-spread the web pods across nodes (`kubernetes.io/hostname`, `ScheduleAnyway` — never blocks scheduling) when `web.topologySpreadConstraints` is empty.
+  spreadAcrossNodes: true
+  # -- web topologySpreadConstraints — replaces the `spreadAcrossNodes` default (e.g. to also spread across zones).
   topologySpreadConstraints: []
+  # -- web priorityClassName.
   priorityClassName: ""
+  # -- Extra env for web only — wins over `extraEnv` and the chart's variables of the same name.
   extraEnv: []
+  # -- Extra volumes for web.
   extraVolumes: []
+  # -- Extra volume mounts for web.
   extraVolumeMounts: []
 
 worker:
+  # -- Celery worker replicas.
   replicaCount: 1
-  # Celery thread-pool size. --pool=threads is fixed: it is what lets the
-  # single per-pod exporter see every task thread's metrics.
+  # -- Celery thread-pool size. `--pool=threads` is fixed: it is what lets the single per-pod exporter see every task thread's metrics.
   concurrency: 4
+  # -- Celery log level.
   logLevel: info
+  # -- worker resources.
   resources:
     requests:
       cpu: 250m
       memory: 512Mi
     limits:
       memory: 1Gi
-  # Publication pushes clone the publish repo into /tmp.
+  # -- Size limit of the `/tmp` emptyDir — publication pushes clone the publish repo there.
   tmpSizeLimit: 1Gi
   probes:
-    # Off by default: each probe run boots a full Django/Celery process and
-    # round-trips the broker. The TCP probe on the metrics port (when metrics
-    # are enabled) covers liveness cheaply.
+    # -- `celery inspect ping` liveness probe — off by default: each run boots a full Django/Celery process and round-trips the broker; the TCP probe on the metrics port (when `metrics.enabled`) covers liveness cheaply.
     celeryInspectPing:
       enabled: false
       periodSeconds: 60
       timeoutSeconds: 15
       failureThreshold: 3
   autoscaling:
+    # -- HorizontalPodAutoscaler — CPU is a weak proxy for queue depth; consider KEDA for queue-based scaling.
     enabled: false
+    # -- HPA minimum replicas.
     minReplicas: 1
+    # -- HPA maximum replicas.
     maxReplicas: 4
-    # CPU is a weak proxy for queue depth — consider KEDA for queue-based
-    # scaling instead.
+    # -- HPA CPU target.
     targetCPUUtilizationPercentage: 75
-  # Celery warm shutdown: in-flight publication pushes get this long to
-  # finish. acks_late + the 1h broker visibility timeout make a hard kill
-  # safe (redelivery), so this is a drain-speed compromise, not a safety one.
+  # -- Celery warm shutdown: in-flight publication pushes get this long to finish. `acks_late` + the 1h broker visibility timeout make a hard kill safe (redelivery) — a drain-speed compromise, not a safety one.
   terminationGracePeriodSeconds: 120
+  # -- worker pod annotations.
   podAnnotations: {}
+  # -- worker pod labels.
   podLabels: {}
+  # -- worker nodeSelector.
   nodeSelector: {}
+  # -- worker tolerations.
   tolerations: []
+  # -- worker affinity.
   affinity: {}
+  # -- worker topologySpreadConstraints.
   topologySpreadConstraints: []
+  # -- worker priorityClassName.
   priorityClassName: ""
+  # -- Extra env for the worker only — wins over `extraEnv` and the chart's variables of the same name.
   extraEnv: []
+  # -- Extra volumes for the worker.
   extraVolumes: []
+  # -- Extra volume mounts for the worker.
   extraVolumeMounts: []
 
+# NOTE: no beat.replicaCount on purpose — beat is a hardcoded singleton
+# (deployment-beat.yaml pins replicas: 1 + strategy Recreate); two beats
+# double-fire every periodic task.
 beat:
-  # NOTE: no replicaCount on purpose — beat is a hardcoded singleton
-  # (deployment-beat.yaml pins replicas: 1 + strategy Recreate); two beats
-  # double-fire every periodic task.
+  # -- beat resources.
   resources:
     requests:
       cpu: 50m
       memory: 256Mi
     limits:
       memory: 512Mi
+  # -- Size limit of the `/tmp` emptyDir (beat schedule file).
   tmpSizeLimit: 64Mi
+  # -- beat termination grace period.
   terminationGracePeriodSeconds: 30
+  # -- beat pod annotations.
   podAnnotations: {}
+  # -- beat pod labels.
   podLabels: {}
+  # -- beat nodeSelector.
   nodeSelector: {}
+  # -- beat tolerations.
   tolerations: []
+  # -- beat affinity.
   affinity: {}
+  # -- beat priorityClassName.
   priorityClassName: ""
+  # -- Extra env for beat only — wins over `extraEnv` and the chart's variables of the same name.
   extraEnv: []
+  # -- Extra volumes for beat.
   extraVolumes: []
+  # -- Extra volume mounts for beat.
   extraVolumeMounts: []
 
-# Database migrations as a pre-install/pre-upgrade Helm hook Job. Migrations
-# must stay backward-compatible one release back: old pods serve while the
-# new schema applies (see README).
 migrate:
+  # -- Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except on the first install when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`): the Job is then a plain release resource (Argo CD: a Sync hook) the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies.
   enabled: true
+  # -- Hold web, worker and beat in an init container until `manage.py migrate --check` passes — needed when the migrate Job runs alongside the pods (`postgres.enabled` / `vault.enabled` on first install); on other installs and upgrades it passes at once.
+  waitForMigrations: true
+  # -- Job `backoffLimit`.
   backoffLimit: 1
+  # -- Job `activeDeadlineSeconds`.
   activeDeadlineSeconds: 600
+  # -- migrate Job resources.
   resources: {}
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Exposure
-# ---------------------------------------------------------------------------
+# ===========================================================================
 service:
+  # -- web Service type.
   type: ClusterIP
+  # -- web Service port.
   port: 8000
 
 # OpenShift Route (OKD). Mutually compatible with ingress.* — enable exactly
 # one in practice.
 route:
+  # -- Expose web through an OpenShift Route (OKD).
   enabled: false
+  # -- Route host — also the source of the derived Django hosts/origins.
   host: ""
+  # -- Route annotations.
   annotations: {}
   tls:
+    # -- TLS termination.
     termination: edge
+    # -- Plain-HTTP policy.
     insecureEdgeTerminationPolicy: Redirect
-    # Leave empty to use the router's default (wildcard) certificate.
+    # -- PEM certificate — empty uses the router's default (wildcard) certificate.
     certificate: ""
+    # -- PEM private key.
     key: ""
+    # -- PEM CA certificate.
     caCertificate: ""
 
 # Kubernetes Ingress (vanilla clusters). TLS redirect is the controller's
 # job; the app's SECURE_SSL_REDIRECT is the backstop.
 ingress:
+  # -- Expose web through an Ingress (vanilla Kubernetes).
   enabled: false
+  # -- IngressClass name.
   className: ""
+  # -- Ingress annotations.
   annotations: {}
+  # -- Hosts and paths, e.g. `[{host: advisoryhub.example.org, paths: [{path: /, pathType: Prefix}]}]` — also the source of the derived Django hosts/origins.
   hosts: []
-  #  - host: advisoryhub.example.org
-  #    paths:
-  #      - path: /
-  #        pathType: Prefix
+  # -- Ingress TLS, e.g. `[{secretName: advisoryhub-tls, hosts: [advisoryhub.example.org]}]`.
   tls: []
-  #  - secretName: advisoryhub-tls
-  #    hosts: [advisoryhub.example.org]
 
 exposure:
-  # /metrics is unauthenticated on the app port and must not be public:
-  # route/ingress send /metrics to a selector-less (endpoint-less) Service so
-  # the edge answers 503 while in-cluster scrapes keep working.
+  # -- `/metrics` is unauthenticated on the app port and must not be public: the Route/Ingress send it to an endpoint-less Service (503) while in-cluster scrapes keep working.
   blockMetrics: true
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Observability
-# ---------------------------------------------------------------------------
+# ===========================================================================
 metrics:
-  # Worker Prometheus exporter on :9808 (+ its Service).
+  # -- Worker Prometheus exporter and its Service.
   enabled: true
+  # -- Worker exporter port.
   workerPort: 9808
   serviceMonitor:
-    # Requires the prometheus-operator CRDs.
+    # -- ServiceMonitors (prometheus-operator CRDs); they pin `job=advisoryhub-web` / `advisoryhub-worker`, the names the bundled rules and dashboards select on.
     enabled: false
+    # -- Scrape interval.
     interval: 30s
-    # Extra labels for Prometheus discovery (e.g. release: kube-prometheus-stack).
+    # -- Extra labels for Prometheus discovery, e.g. `{release: kube-prometheus-stack}`.
     labels: {}
   prometheusRule:
+    # -- Bundled alert rules as a PrometheusRule.
     enabled: false
+    # -- PrometheusRule labels.
     labels: {}
   grafanaDashboards:
-    # Ship the bundled dashboards as ConfigMaps for the Grafana sidecar.
+    # -- Bundled dashboards as ConfigMaps for the Grafana sidecar (always rendered with the bundled Grafana).
     enabled: false
+    # -- Dashboard ConfigMap labels.
     labels: {}
+    # -- Dashboard ConfigMap annotations.
     annotations: {}
-    # The JSONs reference datasource uid "advisoryhub-prometheus"; it is
-    # rewritten to this value ("" keeps it as-is).
+    # -- Datasource uid the dashboards' `advisoryhub-prometheus` is rewritten to (empty keeps it) — also the uid of the bundled Grafana's datasource.
     datasourceUid: prometheus
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # NetworkPolicy
-# ---------------------------------------------------------------------------
+# ===========================================================================
 networkPolicy:
+  # -- Ingress NetworkPolicies (router → web, monitoring → metrics, beat closed, bundled Valkey/PostgreSQL reachable only from this release's pods).
   enabled: false
-  # Peers allowed to reach web:8000. Defaults cover the OpenShift router on
-  # both OVN and SDN clusters; replace with your ingress controller's
-  # namespace selector on vanilla Kubernetes.
+  # -- Peers allowed to reach web:8000. The defaults cover the OpenShift router on OVN and SDN; on vanilla Kubernetes use your ingress controller's namespace selector.
   ingressControllerPeers:
     - namespaceSelector:
         matchLabels:
@@ -429,17 +855,16 @@ networkPolicy:
     - namespaceSelector:
         matchLabels:
           network.openshift.io/policy-group: ingress
-  # Peers allowed to scrape metrics (web:8000, worker:9808).
+  # -- Peers allowed to scrape metrics (web:8000, worker:9808). The default selects OpenShift's monitoring namespaces — `openshift-monitoring` and `openshift-user-workload-monitoring`, the one that scrapes the ServiceMonitors of application namespaces — which both carry `network.openshift.io/policy-group: monitoring`; on vanilla Kubernetes, select your Prometheus' namespace. The bundled Prometheus is added automatically.
   monitoringPeers:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: openshift-monitoring
-  # Optional raw egress rules; non-empty adds Egress to policyTypes. Left
-  # open by default — the app needs PostgreSQL, Valkey, OIDC, SMTP, the
-  # publication remote and (optionally) GitHub/Eclipse APIs.
+          network.openshift.io/policy-group: monitoring
+  # -- Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, an external Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. The rules to the bundled Valkey/PostgreSQL/Keycloak are appended automatically.
   egress: []
 
-# helm test pod (curls /healthz through the web Service).
 tests:
+  # -- `helm test` pod curling `/healthz` through the web Service.
   enabled: true
+  # -- Test pod image.
   image: curlimages/curl:8.8.0

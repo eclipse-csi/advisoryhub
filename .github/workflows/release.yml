@@ -9,7 +9,8 @@ name: Release
 #   3. waits for release-image.yml (triggered by the same tag) to publish the
 #      container image — a failed image build (smoke test / Trivy gate) fails
 #      this run at the poll, so no release exists without its image;
-#   4. pushes the Helm chart to oci://ghcr.io/<owner>/charts and signs it with
+#   4. vendors the chart's subcharts from Chart.lock (Valkey, PostgreSQL), then
+#      pushes the Helm chart to oci://ghcr.io/<owner>/charts and signs it with
 #      keyless cosign (same identity model as the image);
 #   5. creates the GitHub release with the chart .tgz, a CycloneDX SBOM of the
 #      locked dependencies, and a sha256 checksums file attached.
@@ -89,6 +90,10 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
+          # Vendor the subcharts (Valkey, PostgreSQL) at the Chart.lock versions
+          # into the package — `build`, not `update`: a lock out of sync with
+          # Chart.yaml fails the release instead of re-resolving.
+          helm dependency build charts/advisoryhub
           helm package charts/advisoryhub --destination dist
           echo "$HELM_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           helm push "dist/advisoryhub-${VERSION}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts" 2>&1 | tee push.log

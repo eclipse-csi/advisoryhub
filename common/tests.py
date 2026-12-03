@@ -275,6 +275,35 @@ def test_csp_header_and_nonce_match(client, setup):
     assert f'nonce="{nonce}"'.encode() in r.content
 
 
+def test_allowed_hosts_with_pod_ip():
+    """The pod IP joins the public hosts (bracketed if IPv6); no-op when unset or '*'."""
+    from config.settings.base import _allowed_hosts_with_pod_ip
+
+    public = ["advisoryhub.example.org"]
+    assert _allowed_hosts_with_pod_ip(public, "10.244.0.17") == [*public, "10.244.0.17"]
+    assert _allowed_hosts_with_pod_ip(public, "fd00::17") == [*public, "[fd00::17]"]
+    assert _allowed_hosts_with_pod_ip(public, "") == public
+    assert _allowed_hosts_with_pod_ip(["*"], "10.244.0.17") == ["*"]
+
+
+@pytest.mark.django_db
+def test_metrics_scrape_by_pod_ip(client):
+    """Prometheus scrapes web /metrics by pod IP (Host: <pod-ip>:8000). With only
+    the public hosts allowed that is a 400 DisallowedHost; with the pod IP that
+    the chart passes as POD_IP, it is served."""
+    from config.settings.base import _allowed_hosts_with_pod_ip
+
+    public = ["advisoryhub.example.org"]
+    with override_settings(ALLOWED_HOSTS=public):
+        assert client.get("/metrics", HTTP_HOST="10.244.0.17:8000").status_code == 400
+    with override_settings(ALLOWED_HOSTS=_allowed_hosts_with_pod_ip(public, "10.244.0.17")):
+        r = client.get("/metrics", HTTP_HOST="10.244.0.17:8000")
+        assert r.status_code == 200
+        assert b"# HELP" in r.content
+        # Only this pod's IP: another one stays rejected.
+        assert client.get("/metrics", HTTP_HOST="10.244.0.99:8000").status_code == 400
+
+
 @pytest.mark.django_db
 def test_permissions_policy_present_and_legacy_xss_header_gone(client):
     r = client.get(reverse("healthz"))

@@ -1,0 +1,44 @@
+{{- if and .Values.grafana.enabled (not .Values.grafana.rbac.create) }}
+{{- /*
+RBAC of the bundled Grafana's sidecars, in place of the subchart's
+(grafana.rbac.create: false). The grafana-community chart's namespaced Role
+grants get/list/watch on configmaps AND secrets as soon as a sidecar is on, and
+the Grafana container mounts the same ServiceAccount token: a compromised
+Grafana could then read every Secret of the namespace (env Secret, key files,
+database and Valkey passwords, Helm release Secrets). This Role gives the
+sidecars the ConfigMaps they load (dashboards, datasource; their `resource` is
+`configmap`) and nothing else. Same ServiceAccount resolution as the
+subchart's grafana.serviceAccountName.
+*/ -}}
+{{- $name := include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "grafana") }}
+{{- $sa := .Values.grafana.serviceAccount | default dict }}
+{{- $saName := default "default" $sa.name }}
+{{- if ne $sa.create false }}
+{{- $saName = default $name $sa.name }}
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-configmaps
+  labels:
+    {{- include "advisoryhub.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-configmaps
+  labels:
+    {{- include "advisoryhub.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-configmaps
+subjects:
+  - kind: ServiceAccount
+    name: {{ $saName }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -16,6 +16,9 @@ spec:
     metadata:
       labels:
         {{- include "advisoryhub.selectorLabels" (dict "ctx" . "component" "worker") | nindent 8 }}
+        {{- with include "advisoryhub.logCollectLabels" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- with .Values.worker.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -34,6 +37,7 @@ spec:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
       # Celery warm shutdown: SIGTERM lets in-flight publication pushes finish.
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      {{- include "advisoryhub.waitForMigrations" (dict "ctx" . "workload" "worker") | nindent 6 }}
       containers:
         - name: worker
           image: {{ include "advisoryhub.image" . }}
@@ -59,19 +63,7 @@ spec:
           envFrom:
             {{- include "advisoryhub.envFrom" . | nindent 12 }}
           env:
-            # Writable HOME under readOnlyRootFilesystem — ssh writes
-            # ~/.ssh/known_hosts here under StrictHostKeyChecking=accept-new.
-            - name: HOME
-              value: /tmp
-            # Worker only (web uses PROMETHEUS_MULTIPROC_DIR instead).
-            - name: PROMETHEUS_WORKER_METRICS_PORT
-              value: {{ ternary (.Values.metrics.workerPort | toString) "0" .Values.metrics.enabled | quote }}
-            {{- with .Values.worker.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "advisoryhub.dedupeEnv" (include "advisoryhub.worker.env" .) | nindent 12 }}
           {{- if .Values.metrics.enabled }}
           ports:
             - name: metrics

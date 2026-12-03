@@ -19,22 +19,38 @@ spec:
     {{- if .Values.networkPolicy.egress }}
     - Egress
     {{- end }}
+  # A rule is rendered only for a non-empty peer list: `from: []` would admit
+  # every source. No rule at all = no ingress.
   ingress:
+    {{- with .Values.networkPolicy.ingressControllerPeers }}
     # Router/ingress-controller → web (app traffic).
     - from:
-        {{- toYaml .Values.networkPolicy.ingressControllerPeers | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
       ports:
         - port: 8000
           protocol: TCP
+    {{- end }}
+    {{- with include "advisoryhub.networkPolicy.monitoringPeers" . | fromYamlArray }}
     # Prometheus → web /metrics.
     - from:
-        {{- toYaml .Values.networkPolicy.monitoringPeers | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
       ports:
         - port: 8000
           protocol: TCP
-  {{- with .Values.networkPolicy.egress }}
+    {{- end }}
+    {{- if .Values.tests.enabled }}
+    # `helm test` pod (templates/tests/test-connection.yaml) → web /healthz.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "advisoryhub.selectorLabels" (dict "ctx" . "component" "test") | nindent 14 }}
+      ports:
+        - port: 8000
+          protocol: TCP
+    {{- end }}
+  {{- if .Values.networkPolicy.egress }}
   egress:
-    {{- toYaml . | nindent 4 }}
+    {{- include "advisoryhub.networkPolicy.egress" . | nindent 4 }}
   {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -53,17 +69,18 @@ spec:
     - Egress
     {{- end }}
   ingress:
-    {{- if .Values.metrics.enabled }}
+    {{- $monitoring := include "advisoryhub.networkPolicy.monitoringPeers" . | fromYamlArray }}
+    {{- if and .Values.metrics.enabled $monitoring }}
     # Prometheus → worker exporter; nothing else may connect.
     - from:
-        {{- toYaml .Values.networkPolicy.monitoringPeers | nindent 8 }}
+        {{- toYaml $monitoring | nindent 8 }}
       ports:
         - port: {{ .Values.metrics.workerPort }}
           protocol: TCP
     {{- end }}
-  {{- with .Values.networkPolicy.egress }}
+  {{- if .Values.networkPolicy.egress }}
   egress:
-    {{- toYaml . | nindent 4 }}
+    {{- include "advisoryhub.networkPolicy.egress" . | nindent 4 }}
   {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -83,8 +100,51 @@ spec:
     {{- end }}
   # No ingress rules: nothing connects to beat.
   ingress: []
-  {{- with .Values.networkPolicy.egress }}
+  {{- if .Values.networkPolicy.egress }}
   egress:
-    {{- toYaml . | nindent 4 }}
+    {{- include "advisoryhub.networkPolicy.egress" . | nindent 4 }}
   {{- end }}
+{{- range $chart := list "valkey" "postgres" }}
+{{- $v := index $.Values $chart }}
+{{- if $v.enabled }}
+{{- $sub := dict "ctx" $ "chart" $chart }}
+---
+# Bundled {{ $chart }}: only this release's AdvisoryHub pods may reach it
+# (credentials are the second layer). Pods of the same subchart release are
+# allowed too, for its own probes/replication traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "advisoryhub.fullname" $ }}-{{ $chart }}
+  labels:
+    {{- include "advisoryhub.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "advisoryhub.sub.selector" $sub | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ include "advisoryhub.name" $ }}
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+        - podSelector:
+            matchLabels:
+              {{- include "advisoryhub.sub.selector" $sub | nindent 14 }}
+      ports:
+        - port: {{ include "advisoryhub.sub.targetPort" $sub }}
+          protocol: TCP
+    {{- $monitoring := include "advisoryhub.networkPolicy.monitoringPeers" $ | fromYamlArray }}
+    {{- if and $v.metrics.enabled $monitoring }}
+    # Prometheus → the subchart's exporter sidecar.
+    - from:
+        {{- toYaml $monitoring | nindent 8 }}
+      ports:
+        - port: metrics
+          protocol: TCP
+    {{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

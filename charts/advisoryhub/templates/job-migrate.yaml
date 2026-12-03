@@ -1,9 +1,23 @@
 {{- if .Values.migrate.enabled }}
-# Database migrations as a Helm hook Job — runs exactly once per
-# install/upgrade, before the new pods roll out (an initContainer would run
-# once per pod per restart and race across replicas). Old pods keep serving
-# while migrations apply: migrations must stay backward-compatible one
-# release back (see the chart README).
+{{- /*
+When the release itself creates the database (postgres.enabled) or the env
+Secret (vault.enabled — written by the Vault Secrets Operator from a
+VaultStaticSecret), neither exists at pre-install. The FIRST install then
+renders this Job as a plain release resource, created alongside them: it waits
+for the database (initContainer) / the Secret, migrates, and the app pods wait
+for it in their wait-for-migrations initContainer. Not a post-install hook:
+`helm install --wait` (and Argo CD's PostSync) only runs those once the pods
+are ready — which they never become before the migrations: a deadlock. Argo CD
+renders with `helm template` (always an "install"): the Sync hook annotation
+makes it run the Job during the sync. Upgrades are a pre-upgrade hook, as
+always.
+*/}}
+{{- $firstRunCreatesDeps := and .Release.IsInstall (or .Values.postgres.enabled .Values.vault.enabled) }}
+# Database migrations — run exactly once per install/upgrade, before the new
+# pods serve (an initContainer would run once per pod per restart and race
+# across replicas; the pods' wait-for-migrations initContainer only checks).
+# Old pods keep serving while migrations apply: migrations must stay
+# backward-compatible one release back (see the chart README).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -12,10 +26,17 @@ metadata:
     {{- include "advisoryhub.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate
   annotations:
+    {{- if $firstRunCreatesDeps }}
+    # Argo CD: run during the sync (not PostSync, which would wait for the
+    # pods); recreated on each sync — migrate is idempotent.
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    {{- else }}
     "helm.sh/hook": pre-install,pre-upgrade
     "helm.sh/hook-weight": "1"
     # Failed Jobs persist for debugging; the next attempt replaces them.
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    {{- end }}
 spec:
   backoffLimit: {{ .Values.migrate.backoffLimit }}
   activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
@@ -23,6 +44,9 @@ spec:
     metadata:
       labels:
         {{- include "advisoryhub.selectorLabels" (dict "ctx" . "component" "migrate") | nindent 8 }}
+        {{- with include "advisoryhub.logCollectLabels" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
     spec:
       restartPolicy: Never
       {{- with .Values.imagePullSecrets }}
@@ -32,6 +56,39 @@ spec:
       serviceAccountName: {{ include "advisoryhub.serviceAccountName" . }}
       securityContext:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
+      {{- if .Values.postgres.enabled }}
+      # On first install the bundled PostgreSQL starts alongside this Job:
+      # wait until it accepts TCP connections (its entrypoint only listens on
+      # TCP once initdb — including the app-role creation — is done). Python,
+      # not sh: the image has no shell.
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ include "advisoryhub.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - python
+            - -c
+            - |
+              import socket, sys, time
+              host, port = sys.argv[1], int(sys.argv[2])
+              for _ in range(150):
+                  try:
+                      socket.create_connection((host, port), timeout=2).close()
+                      sys.exit(0)
+                  except OSError:
+                      time.sleep(2)
+              sys.exit(f"PostgreSQL {host}:{port} still unreachable")
+            - {{ include "advisoryhub.postgres.host" . | quote }}
+            - {{ include "advisoryhub.postgres.port" . | quote }}
+          securityContext:
+            {{- include "advisoryhub.containerSecurityContext" . | nindent 12 }}
+          env:
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
       containers:
         - name: migrate
           image: {{ include "advisoryhub.image" . }}
@@ -42,18 +99,10 @@ spec:
           args: ["python", "manage.py", "migrate", "--noinput"]
           securityContext:
             {{- include "advisoryhub.containerSecurityContext" . | nindent 12 }}
-          # Pre-install hooks run before regular release resources exist, so
-          # the ConfigMap can't be envFrom'd — the same env map is inlined.
+          # The env map inlined (no ConfigMap at pre-install) — see
+          # advisoryhub.migrate.env.
           env:
-            - name: HOME
-              value: /tmp
-            {{- range $key, $value := include "advisoryhub.envMap" . | fromYaml }}
-            - name: {{ $key }}
-              value: {{ $value | quote }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "advisoryhub.dedupeEnv" (include "advisoryhub.migrate.env" .) | nindent 12 }}
           {{- $envSecret := include "advisoryhub.envSecretName" . }}
           {{- if or $envSecret .Values.extraEnvFrom }}
           envFrom:

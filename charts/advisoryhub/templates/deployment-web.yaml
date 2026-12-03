@@ -21,6 +21,9 @@ spec:
     metadata:
       labels:
         {{- include "advisoryhub.selectorLabels" (dict "ctx" . "component" "web") | nindent 8 }}
+        {{- with include "advisoryhub.logCollectLabels" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- with .Values.web.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -38,6 +41,7 @@ spec:
       securityContext:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
       terminationGracePeriodSeconds: {{ .Values.web.terminationGracePeriodSeconds }}
+      {{- include "advisoryhub.waitForMigrations" (dict "ctx" . "workload" "web") | nindent 6 }}
       containers:
         - name: web
           image: {{ include "advisoryhub.image" . }}
@@ -48,25 +52,7 @@ spec:
           envFrom:
             {{- include "advisoryhub.envFrom" . | nindent 12 }}
           env:
-            # Writable HOME under readOnlyRootFilesystem (entrypoint
-            # nss_wrapper passwd file, gunicorn control socket).
-            - name: HOME
-              value: /tmp
-            # gunicorn worker count (read natively by gunicorn).
-            - name: WEB_CONCURRENCY
-              value: {{ .Values.web.gunicornWorkers | quote }}
-            # Web only: prometheus_client multiprocess mode so the custom
-            # advisoryhub_* counters aggregate across gunicorn workers.
-            # NEVER set this on the worker — it would corrupt its
-            # single-process exporter (common/celery_metrics.py).
-            - name: PROMETHEUS_MULTIPROC_DIR
-              value: {{ .Values.web.prometheusMultiprocDir.path | quote }}
-            {{- with .Values.web.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "advisoryhub.dedupeEnv" (include "advisoryhub.web.env" .) | nindent 12 }}
           ports:
             - name: http
               containerPort: 8000
@@ -137,7 +123,15 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.web.topologySpreadConstraints }}
+      {{- /* web.topologySpreadConstraints wins; otherwise (web.spreadAcrossNodes)
+      a soft spread of the web pods across nodes, so one node loss doesn't take
+      every replica — ScheduleAnyway never blocks scheduling (single-node dev). */}}
+      {{- $spread := .Values.web.topologySpreadConstraints }}
+      {{- if and (not $spread) .Values.web.spreadAcrossNodes }}
+      {{- $selector := include "advisoryhub.selectorLabels" (dict "ctx" . "component" "web") | fromYaml }}
+      {{- $spread = list (dict "maxSkew" 1 "topologyKey" "kubernetes.io/hostname" "whenUnsatisfiable" "ScheduleAnyway" "labelSelector" (dict "matchLabels" $selector)) }}
+      {{- end }}
+      {{- with $spread }}
       topologySpreadConstraints:
         {{- toYaml . | nindent 8 }}
       {{- end }}

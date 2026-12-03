@@ -1,5 +1,6 @@
 # Vanilla-Kubernetes persona: Ingress, explicit uid/gid/fsGroup (no SCC to
-# assign them), chart-managed Secrets (dev/eval path), web autoscaling.
+# assign them), chart-managed Secrets (dev/eval path), web autoscaling,
+# external Valkey (bundled subchart off — the URLs come from the env Secret).
 ingress:
   enabled: true
   className: nginx
@@ -39,6 +40,9 @@ secrets:
 
 pubRepo:
   url: git@github.com:example/advisories.git
+
+valkey:
+  enabled: false
 
 web:
   autoscaling:

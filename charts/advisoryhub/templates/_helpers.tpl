@@ -48,8 +48,28 @@ app.kubernetes.io/instance: {{ .ctx.Release.Name }}
 app.kubernetes.io/component: {{ .component }}
 {{- end }}
 
+{{/*
+Image reference: repository:tag, plus @digest when image.digest is set — the
+digest is what the runtime pulls (immutable, the one the release signs), the
+tag stays in the reference so the version remains readable.
+*/}}
 {{- define "advisoryhub.image" -}}
-{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) }}
+{{- $ref := printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- with .Values.image.digest -}}
+{{- $ref = printf "%s@%s" $ref . -}}
+{{- end -}}
+{{- $ref -}}
+{{- end }}
+
+{{/*
+Pod label opting the app pods in to Grafana log collection
+(logging.grafanaCollect.enabled): log collectors such as Grafana Alloy /
+k8s-monitoring discover pods by it.
+*/}}
+{{- define "advisoryhub.logCollectLabels" -}}
+{{- if .Values.logging.grafanaCollect.enabled -}}
+logging.grafana.com/collect: "true"
+{{- end -}}
 {{- end }}
 
 {{- define "advisoryhub.serviceAccountName" -}}
@@ -90,23 +110,27 @@ default ADVISORYHUB_BASE_URL.
 {{- end }}
 
 {{/*
-Name of the Secret applied via envFrom ("" when none is configured).
+Name of the Secret applied via envFrom ("" when none is configured). With
+vault.enabled it is written by the Vault Secrets Operator
+(vault-static-secrets.yaml).
 */}}
 {{- define "advisoryhub.envSecretName" -}}
 {{- if .Values.secrets.existingSecret -}}
 {{- .Values.secrets.existingSecret -}}
-{{- else if .Values.secrets.create -}}
+{{- else if or .Values.secrets.create .Values.vault.enabled -}}
 {{- printf "%s-env" (include "advisoryhub.fullname" .) -}}
 {{- end -}}
 {{- end }}
 
 {{/*
-Name of the key-files Secret ("" when none is configured).
+Name of the key-files Secret ("" when none is configured). With
+vault.enabled it exists only when a key file is needed (ssh publication or
+GHSA).
 */}}
 {{- define "advisoryhub.filesSecretName" -}}
 {{- if .Values.secrets.files.existingSecret -}}
 {{- .Values.secrets.files.existingSecret -}}
-{{- else if .Values.secrets.files.create -}}
+{{- else if or .Values.secrets.files.create (and .Values.vault.enabled (or (eq .Values.pubRepo.auth "ssh") .Values.ghsa.enabled)) -}}
 {{- printf "%s-keys" (include "advisoryhub.fullname" .) -}}
 {{- end -}}
 {{- end }}
@@ -160,20 +184,20 @@ EMAIL_USE_SSL: {{ ternary "True" "False" .Values.email.useSsl | quote }}
 {{- if .clientId }}
 OIDC_RP_CLIENT_ID: {{ .clientId | quote }}
 {{- end }}
-{{- if .authorizationEndpoint }}
-OIDC_OP_AUTHORIZATION_ENDPOINT: {{ .authorizationEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "authorizationEndpoint" "path" "auth" "public" true) }}
+OIDC_OP_AUTHORIZATION_ENDPOINT: {{ . | quote }}
 {{- end }}
-{{- if .tokenEndpoint }}
-OIDC_OP_TOKEN_ENDPOINT: {{ .tokenEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "tokenEndpoint" "path" "token") }}
+OIDC_OP_TOKEN_ENDPOINT: {{ . | quote }}
 {{- end }}
-{{- if .userEndpoint }}
-OIDC_OP_USER_ENDPOINT: {{ .userEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "userEndpoint" "path" "userinfo") }}
+OIDC_OP_USER_ENDPOINT: {{ . | quote }}
 {{- end }}
-{{- if .jwksEndpoint }}
-OIDC_OP_JWKS_ENDPOINT: {{ .jwksEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "jwksEndpoint" "path" "certs") }}
+OIDC_OP_JWKS_ENDPOINT: {{ . | quote }}
 {{- end }}
-{{- if .logoutEndpoint }}
-OIDC_OP_LOGOUT_ENDPOINT: {{ .logoutEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "logoutEndpoint" "path" "logout" "public" true) }}
+OIDC_OP_LOGOUT_ENDPOINT: {{ . | quote }}
 {{- end }}
 OIDC_RP_SIGN_ALGO: {{ .signAlgo | quote }}
 OIDC_GROUP_CLAIM: {{ .groupClaim | quote }}
@@ -241,6 +265,382 @@ AUDIT_ACCESS_LOG_RETENTION_ENABLED: {{ ternary "True" "False" .Values.audit.acce
 SENTRY_ENVIRONMENT: {{ .Values.sentry.environment | quote }}
 SENTRY_TRACES_SAMPLE_RATE: {{ .Values.sentry.tracesSampleRate | quote }}
 {{- end }}
+{{- end }}
+
+{{/*
+Bundled subcharts (cloudpirates valkey / postgres / keycloak). Names mirror the
+subcharts' cloudpirates.name / .fullname / .namespace / selectorLabels so the
+URLs and NetworkPolicies reach their Services and pods. .Values.<chart>
+carries the subchart's defaults coalesced with our overrides.
+Pass (dict "ctx" $ "chart" "valkey").
+*/}}
+{{- define "advisoryhub.sub.name" -}}
+{{- $v := index .ctx.Values .chart -}}
+{{- default .chart $v.nameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end }}
+
+{{- define "advisoryhub.sub.fullname" -}}
+{{- $v := index .ctx.Values .chart -}}
+{{- if $v.fullnameOverride -}}
+{{- $v.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := include "advisoryhub.sub.name" . -}}
+{{- if contains $name .ctx.Release.Name -}}
+{{- .ctx.Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" .ctx.Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/* In-cluster DNS name of the subchart's Service. */}}
+{{- define "advisoryhub.sub.host" -}}
+{{- $v := index .ctx.Values .chart -}}
+{{- printf "%s.%s.svc" (include "advisoryhub.sub.fullname" .) (default .ctx.Release.Namespace $v.namespaceOverride) -}}
+{{- with $v.clusterDomain }}.{{ . }}{{ end -}}
+{{- end }}
+
+{{/* Labels selecting the subchart's pods (NetworkPolicies). */}}
+{{- define "advisoryhub.sub.selector" -}}
+app.kubernetes.io/name: {{ include "advisoryhub.sub.name" . }}
+app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+{{- end }}
+
+{{/* Container port of the subchart's pods (what NetworkPolicies match). */}}
+{{- define "advisoryhub.sub.targetPort" -}}
+{{- $v := index .ctx.Values .chart -}}
+{{- $v.service.targetPort | default $v.service.httpTargetPort -}}
+{{- end }}
+
+{{- define "advisoryhub.valkey.host" -}}
+{{- include "advisoryhub.sub.host" (dict "ctx" . "chart" "valkey") -}}
+{{- end }}
+
+{{/* Service port (what the URLs dial). */}}
+{{- define "advisoryhub.valkey.port" -}}
+{{- .Values.valkey.service.port | default 6379 -}}
+{{- end }}
+
+{{- define "advisoryhub.valkey.secretName" -}}
+{{- if .Values.valkey.auth.existingSecret -}}
+{{- tpl .Values.valkey.auth.existingSecret . -}}
+{{- else -}}
+{{- include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "valkey") -}}
+{{- end -}}
+{{- end }}
+
+{{- define "advisoryhub.valkey.passwordKey" -}}
+{{- if .Values.valkey.auth.existingSecret -}}
+{{- .Values.valkey.auth.existingSecretPasswordKey -}}
+{{- else -}}
+password
+{{- end -}}
+{{- end }}
+
+{{- define "advisoryhub.postgres.host" -}}
+{{- include "advisoryhub.sub.host" (dict "ctx" . "chart" "postgres") -}}
+{{- end }}
+
+{{- define "advisoryhub.postgres.port" -}}
+{{- .Values.postgres.service.port | default 5432 -}}
+{{- end }}
+
+{{/* Secret holding the app role (the subchart's customUser) credentials. */}}
+{{- define "advisoryhub.postgres.userSecretName" -}}
+{{- if .Values.postgres.customUser.existingSecret -}}
+{{- tpl .Values.postgres.customUser.existingSecret . -}}
+{{- else -}}
+{{- printf "%s-custom-user-credentials" (include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "postgres")) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+OIDC client secret generated for the bundled Keycloak. Keycloak reads it
+through keycloak.extraEnvVars, whose default names the same Secret from the
+subchart side ('{{ include "keycloak.fullname" . }}-oidc-client').
+*/}}
+{{- define "advisoryhub.keycloak.clientSecretName" -}}
+{{- printf "%s-oidc-client" (include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "keycloak")) -}}
+{{- end }}
+
+{{/*
+Bundled Prometheus server: names mirror the subchart's prometheus.server.fullname
+(release-name aware, server.fullnameOverride wins) and its default labels.
+*/}}
+{{- define "advisoryhub.prometheus.serverFullname" -}}
+{{- $s := .Values.prometheus.server -}}
+{{- if $s.fullnameOverride -}}
+{{- $s.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := default "prometheus" .Values.prometheus.nameOverride -}}
+{{- $server := default "server" $s.name -}}
+{{- if contains $name .Release.Name -}}
+{{- printf "%s-%s" .Release.Name $server | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s-%s" .Release.Name $name $server | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/* In-cluster URL of the bundled Prometheus (the bundled Grafana's datasource). */}}
+{{- define "advisoryhub.prometheus.url" -}}
+{{- $svc := .Values.prometheus.server.service | default dict -}}
+{{- printf "http://%s.%s.svc:%v" (include "advisoryhub.prometheus.serverFullname" .) .Release.Namespace ($svc.servicePort | default 80) -}}
+{{- end }}
+
+{{/*
+Peers allowed to scrape the app's metrics (NetworkPolicies):
+networkPolicy.monitoringPeers, plus the bundled Prometheus server's pods.
+*/}}
+{{- define "advisoryhub.networkPolicy.monitoringPeers" -}}
+{{- $peers := .Values.networkPolicy.monitoringPeers | default list -}}
+{{- if .Values.prometheus.enabled -}}
+{{- $bundled := dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" (default "prometheus" .Values.prometheus.nameOverride) "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" (default "server" .Values.prometheus.server.name))) -}}
+{{- $peers = append $peers $bundled -}}
+{{- end -}}
+{{- toYaml $peers -}}
+{{- end }}
+
+{{/*
+One OIDC endpoint: oidc.<key> when set, else — with the bundled Keycloak —
+derived from realm oidc.keycloakRealm: browser-facing endpoints (public) from
+keycloak.keycloak.hostname (the issuer), server-to-server ones from the
+in-cluster Service (Keycloak resolves its backchannel URLs dynamically).
+Pass (dict "ctx" $ "key" "tokenEndpoint" "path" "token" ["public" true]).
+*/}}
+{{- define "advisoryhub.oidc.endpoint" -}}
+{{- $set := index .ctx.Values.oidc .key -}}
+{{- if $set -}}
+{{- $set -}}
+{{- else if .ctx.Values.keycloak.enabled -}}
+{{- $kc := .ctx.Values.keycloak -}}
+{{- $base := "" -}}
+{{- if .public -}}
+{{- $base = tpl (toString $kc.keycloak.hostname) .ctx | trimSuffix "/" -}}
+{{- else -}}
+{{- $rel := trimSuffix "/" (toString (default "/" $kc.keycloak.httpRelativePath)) -}}
+{{- $base = printf "http://%s:%v%s" (include "advisoryhub.sub.host" (dict "ctx" .ctx "chart" "keycloak")) ($kc.service.httpPort | default 8080) $rel -}}
+{{- end -}}
+{{- printf "%s/realms/%s/protocol/openid-connect/%s" $base .ctx.Values.oidc.keycloakRealm .path -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Render-time guards: refuse settings the app cannot work with. Included once,
+from configmap.yaml.
+*/}}
+{{- define "advisoryhub.validate" -}}
+{{- if .Values.valkey.enabled -}}
+{{- with .Values.valkey -}}
+{{- if ne (toString .config.maxMemoryPolicy) "noeviction" -}}
+{{- fail (printf "valkey.config.maxMemoryPolicy must be noeviction (got %q): an eviction would silently drop Celery broker messages and rate-limit/maintenance keys (architecture.md §6.1)" (toString .config.maxMemoryPolicy)) -}}
+{{- end -}}
+{{- if not .auth.enabled -}}
+{{- fail "valkey.auth.enabled must be true: without AUTH any pod that can reach the broker can read and inject Celery tasks" -}}
+{{- end -}}
+{{- if ne (toString .architecture) "standalone" -}}
+{{- fail "valkey.architecture must be standalone: the app connects with plain redis:// URLs to one endpoint — use valkey.enabled=false and an external Valkey for replication/Sentinel" -}}
+{{- end -}}
+{{- if or .sentinel.enabled .externalReplica.enabled -}}
+{{- fail "valkey.sentinel and valkey.externalReplica are not supported by this chart — use valkey.enabled=false and an external Valkey" -}}
+{{- end -}}
+{{- if .tls.enabled -}}
+{{- fail "valkey.tls.enabled is not wired by this chart (rediss:// + client certificates) — use valkey.enabled=false and put rediss:// URLs in the env Secret" -}}
+{{- end -}}
+{{- /* redis_exporter's multi-target endpoint (/scrape?target=<any host>)
+authenticates to the target it is given with the Valkey password: a pod able
+to reach the exporter could have that password sent to a server it controls.
+The NetworkPolicy admits only networkPolicy.monitoringPeers to it. */ -}}
+{{- if and .metrics.enabled (not $.Values.networkPolicy.enabled) -}}
+{{- fail "valkey.metrics.enabled needs networkPolicy.enabled: the exporter's /scrape?target= endpoint authenticates to any target with the Valkey password, so only networkPolicy.monitoringPeers may reach it" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.postgres.enabled -}}
+{{- with .Values.postgres -}}
+{{- if not (or .customUser.name .customUser.existingSecret) -}}
+{{- fail "postgres.customUser.name (or customUser.existingSecret) must be set: the app must connect as a non-superuser role owning its database — a superuser is never subject to row-level security (INV-CONF-2)" -}}
+{{- end -}}
+{{- if .replication.enabled -}}
+{{- fail "postgres.replication is not supported: the bundled PostgreSQL is a single dev/eval instance — use postgres.enabled=false and an external PostgreSQL" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.keycloak.enabled -}}
+{{- with .Values.keycloak -}}
+{{- if not .keycloak.hostname -}}
+{{- fail "keycloak.keycloak.hostname must be set to the bundled Keycloak's public URL as the browser reaches it (e.g. https://keycloak.example.org): it is the token issuer and the base of the derived authorization/logout endpoints" -}}
+{{- end -}}
+{{- if not (and .realm.import (or .realm.configFile .realm.existingSecret)) -}}
+{{- fail "the bundled Keycloak needs its realm (re)imported at every start — set keycloak.realm.import: true and pass the realm JSON, e.g. --set-file keycloak.realm.configFile=dev/keycloak/realm.json (never shipped with the chart: it holds demo credentials)" -}}
+{{- end -}}
+{{- end -}}
+{{- if not .Values.oidc.keycloakRealm -}}
+{{- fail "oidc.keycloakRealm must name the bundled Keycloak's realm (the OIDC endpoints are derived from it)" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.prometheus.enabled (not .Values.prometheus.server.configMapOverrideName) -}}
+{{- fail "prometheus.server.configMapOverrideName must stay set: the bundled Prometheus' config (scrape jobs advisoryhub-web/-worker and the files/ alert rules) is the chart's own ConfigMap <release>-<configMapOverrideName>" -}}
+{{- end -}}
+{{- if .Values.vault.enabled -}}
+{{- range $k := list "authPath" "role" "secretMount" "secretPath" -}}
+{{- if not (index $.Values.vault $k) -}}
+{{- fail (printf "vault.%s is required when vault.enabled is true" $k) -}}
+{{- end -}}
+{{- end -}}
+{{- if or .Values.secrets.existingSecret .Values.secrets.create .Values.secrets.files.existingSecret .Values.secrets.files.create -}}
+{{- fail "vault.enabled syncs the env and key-files Secrets from Vault — leave secrets.existingSecret / secrets.files.existingSecret empty and secrets.create / secrets.files.create false" -}}
+{{- end -}}
+{{- if and .Values.valkey.enabled .Values.vault.valkeyPassword -}}
+{{- $want := include "advisoryhub.vault.valkeySecretName" . -}}
+{{- if ne (include "advisoryhub.valkey.secretName" .) $want -}}
+{{- fail (printf "vault.valkeyPassword syncs the bundled Valkey's password from Vault (key VALKEY_PASSWORD) into Secret %s — set valkey.auth.existingSecret: %q (or vault.valkeyPassword: false to keep the subchart's generated password)" $want $want) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Container env for the bundled Valkey (web, worker, beat — NOT the migrate
+hook: at pre-install the subchart's Secret does not exist yet, and
+migrations need neither broker nor cache). The password stays in its Secret:
+Kubernetes expands $(VALKEY_PASSWORD) at container start, so neither the
+ConfigMap nor the pod spec carries it. Container env beats envFrom, so these
+win over the same keys in the env Secret.
+*/}}
+{{- define "advisoryhub.valkeyEnv" -}}
+{{- if .Values.valkey.enabled }}
+{{- $base := printf "redis://:$(VALKEY_PASSWORD)@%s:%v" (include "advisoryhub.valkey.host" .) (include "advisoryhub.valkey.port" .) -}}
+- name: VALKEY_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "advisoryhub.valkey.secretName" . }}
+      key: {{ include "advisoryhub.valkey.passwordKey" . }}
+- name: CELERY_BROKER_URL
+  value: {{ printf "%s/0" $base | quote }}
+- name: CELERY_RESULT_BACKEND
+  value: {{ printf "%s/1" $base | quote }}
+- name: CACHE_URL
+  value: {{ printf "%s/2" $base | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+Container env for the bundled PostgreSQL (web, worker, beat AND migrate —
+on first install the migrate Job is created alongside PostgreSQL). DATABASE_URL
+connects as the subchart's customUser — a non-superuser role owning its
+database, so FORCE ROW LEVEL SECURITY applies — reading user, password and
+database from the same Secret keys the subchart uses, expanded by Kubernetes.
+*/}}
+{{- define "advisoryhub.postgresEnv" -}}
+{{- if .Values.postgres.enabled }}
+{{- $cu := .Values.postgres.customUser -}}
+{{- $secret := include "advisoryhub.postgres.userSecretName" . -}}
+- name: POSTGRES_APP_USER
+  {{- if $cu.secretKeys.name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ tpl $cu.secretKeys.name . | quote }}
+  {{- else }}
+  value: {{ tpl $cu.name . | quote }}
+  {{- end }}
+- name: POSTGRES_APP_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ tpl $cu.secretKeys.password . | quote }}
+- name: POSTGRES_APP_DB
+  {{- if $cu.secretKeys.database }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ tpl $cu.secretKeys.database . | quote }}
+  {{- else }}
+  value: {{ tpl (default $cu.name $cu.database) . | quote }}
+  {{- end }}
+- name: DATABASE_URL
+  value: {{ printf "postgres://$(POSTGRES_APP_USER):$(POSTGRES_APP_PASSWORD)@%s:%v/$(POSTGRES_APP_DB)" (include "advisoryhub.postgres.host" .) (include "advisoryhub.postgres.port" .) | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+Container env for the bundled Keycloak (web only — the OIDC client is the web
+tier): the generated client secret, which wins over the env Secret's.
+*/}}
+{{- define "advisoryhub.keycloakEnv" -}}
+{{- if .Values.keycloak.enabled }}
+- name: OIDC_RP_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "advisoryhub.keycloak.clientSecretName" . }}
+      key: OIDC_RP_CLIENT_SECRET
+{{- end }}
+{{- end }}
+
+{{/*
+Egress rules for the app NetworkPolicies: networkPolicy.egress, plus — when
+it is non-empty (Egress enforced) — a rule to each bundled subchart's pods,
+so restricting egress never silently cuts the broker, database or bundled
+Keycloak (OIDC backchannel) off.
+*/}}
+{{- define "advisoryhub.networkPolicy.egress" -}}
+{{- with .Values.networkPolicy.egress -}}
+{{ toYaml . }}
+{{- end }}
+{{- if .Values.networkPolicy.egress }}
+{{- range $chart := list "valkey" "postgres" "keycloak" }}
+{{- if (index $.Values $chart).enabled }}
+{{- $sub := dict "ctx" $ "chart" $chart }}
+- to:
+    - podSelector:
+        matchLabels:
+          {{- include "advisoryhub.sub.selector" $sub | nindent 10 }}
+  ports:
+    - port: {{ include "advisoryhub.sub.targetPort" $sub }}
+      protocol: TCP
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Vault Secrets Operator (vault.enabled). Vault keys keep the name of the
+Secret key they land in: env-var names for the env Secret (copied verbatim,
+an allowlist), PUB_REPO_SSH_KEY / GITHUB_APP_PRIVATE_KEY for the key files,
+VALKEY_PASSWORD for the bundled Valkey.
+*/}}
+{{- define "advisoryhub.vault.authName" -}}
+{{- printf "%s-vault-auth" (include "advisoryhub.fullname" .) -}}
+{{- end }}
+
+{{- define "advisoryhub.vault.valkeySecretName" -}}
+{{- printf "%s-valkey-credentials" .Release.Name -}}
+{{- end }}
+
+{{/* Env-var names copied from Vault into the env Secret (JSON list). */}}
+{{- define "advisoryhub.vault.envKeys" -}}
+{{- $keys := list
+    "DJANGO_SECRET_KEY" "DATABASE_URL"
+    "CELERY_BROKER_URL" "CELERY_RESULT_BACKEND" "CACHE_URL"
+    "OIDC_RP_CLIENT_ID" "OIDC_RP_CLIENT_SECRET"
+    "EMAIL_HOST_USER" "EMAIL_HOST_PASSWORD"
+    "PUB_REPO_TOKEN" "GITHUB_APP_WEBHOOK_SECRET"
+    "ECLIPSE_API_CLIENT_ID" "ECLIPSE_API_CLIENT_SECRET"
+    "SENTRY_DSN" "ALTCHA_HMAC_KEY" "PMI_API_TOKEN" "SIMILARITY_LLM_API_KEY" -}}
+{{- concat $keys .Values.vault.extraEnvKeys | uniq | toJson -}}
+{{- end }}
+
+{{/*
+rolloutRestartTargets for a VaultStaticSecret: the app Deployments listed in
+.components (web/worker/beat). Pass (dict "ctx" $ "components" (list …)).
+*/}}
+{{- define "advisoryhub.vault.restartTargets" -}}
+{{- $targets := list -}}
+{{- range .components -}}
+{{- $targets = append $targets (dict "kind" "Deployment" "name" (printf "%s-%s" (include "advisoryhub.fullname" $.ctx) .)) -}}
+{{- end -}}
+{{- toYaml $targets -}}
 {{- end }}
 
 {{/*

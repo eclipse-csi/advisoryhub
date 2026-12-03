@@ -49,6 +49,13 @@ admin status:
 - Each **project security team** is a group referenced by the project's row; its
   members are owners of that project's advisories. Create one group per team and
   point the project at it (in-app, after first run).
+- **Claim values must be SPN-form** (`name@domain`): AdvisoryHub keeps only
+  values containing `@`, mirrors the part before it, and drops Kanidm's internal
+  `idm_*` groups ([INV-OIDC-4](../specification/invariant.md#inv-oidc-4)) — so
+  `advisoryhub-security@example.org` becomes `advisoryhub-security`. Kanidm emits
+  this form natively; with a provider that emits bare names (Keycloak, Okta,
+  Entra, …) name or map the groups with a suffix, otherwise every group is
+  silently dropped and nobody gets admin or team access.
 
 **Logout.** Set `OIDC_OP_LOGOUT_ENDPOINT` to the provider's `end_session_endpoint`
 for RP-initiated logout (AdvisoryHub stores the ID token so it can pass
@@ -64,6 +71,16 @@ the re-prompt; otherwise users can't publish.
 > the `advisoryhub-security` admin group and two project-team groups, and writes the
 > client secret into `dev/kanidm/.env.kanidm`. It uses `ES256` and self-signed TLS
 > (`OIDC_VERIFY_SSL=False`) — both dev-only.
+>
+> **Worked example (Keycloak, minikube).** [`dev/keycloak/realm.json`](https://github.com/eclipse-csi/advisoryhub/blob/main/dev/keycloak/realm.json)
+> is the same setup for Keycloak: a confidential `advisoryhub` client (PKCE
+> `S256`, post-logout redirect), a `groups` client scope (Keycloak rejects an
+> unknown requested scope) with a group-membership mapper, groups named
+> `…@localhost` for the SPN filter above, and `RS256` tokens carrying `auth_time`
+> for step-up. The Helm chart's bundled Keycloak (`keycloak.enabled`, dev/eval)
+> imports it and derives the endpoints and client secret — see
+> [deploy-kubernetes.md §2.4](./deploy-kubernetes.md#24-oidc-provider-external-or-bundled-keycloak-deveval)
+> and [§9](./deploy-kubernetes.md#9-local-deployment-on-minikube).
 
 ---
 

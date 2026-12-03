@@ -1,4 +1,4 @@
-{{- if .Values.metrics.grafanaDashboards.enabled }}
+{{- if or .Values.metrics.grafanaDashboards.enabled .Values.grafana.enabled }}
 {{- $root := . }}
 {{- range $path, $_ := .Files.Glob "files/dashboards/*.json" }}
 {{- $name := base $path | trimSuffix ".json" }}

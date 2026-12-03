@@ -1,0 +1,80 @@
+# Install-test persona (dev/chart_e2e.sh — `mise run chart-e2e` — and
+# .github/workflows/chart-e2e.yml): the chart installed, `helm test`ed and
+# upgraded for real on a throwaway kind cluster, on top of the render checks
+# the other ci/ fixtures get. Bundled PostgreSQL and Valkey, chart-managed
+# Secret, NetworkPolicies on (kindnet enforces them), two web replicas (spread
+# + PDB), Grafana log label. The Ingress host makes DJANGO_ALLOWED_HOSTS the
+# public host only — no controller is needed, nothing goes through it — which
+# is what gives the /metrics-by-pod-IP check its meaning. The image is built
+# from the checkout and loaded into kind.
+image:
+  repository: advisoryhub
+  tag: e2e
+  pullPolicy: Never
+
+# Vanilla Kubernetes: no SCC assigns them.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 0
+  fsGroup: 0
+  seccompProfile:
+    type: RuntimeDefault
+
+ingress:
+  enabled: true
+  hosts:
+    - host: advisoryhub.e2e.test
+      paths:
+        - path: /
+          pathType: Prefix
+
+secrets:
+  create: true
+  values:
+    DJANGO_SECRET_KEY: e2e-only-not-a-real-secret
+
+postgres:
+  enabled: true
+  persistence:
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+web:
+  replicaCount: 2
+  gunicornWorkers: 2
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 768Mi
+
+worker:
+  concurrency: 2
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 768Mi
+
+beat:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 128Mi
+
+# kind has neither the OpenShift router nor its monitoring namespaces: the default
+# peers select nothing, so web only admits the helm-test pod.
+networkPolicy:
+  enabled: true
+
+logging:
+  grafanaCollect:
+    enabled: true

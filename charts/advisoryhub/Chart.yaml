@@ -3,8 +3,11 @@ name: advisoryhub
 description: >-
   AdvisoryHub — security advisory authoring, review and publication for
   Eclipse Foundation projects. Deploys the web (gunicorn), Celery worker and
-  Celery beat processes from a single image; PostgreSQL and Valkey are
-  external prerequisites.
+  Celery beat processes from a single image, plus a bundled Valkey (broker,
+  results, cache) and, for dev/eval, an optional PostgreSQL, Keycloak (OIDC
+  provider), Prometheus and Grafana — production points at an external
+  PostgreSQL, identity provider and monitoring stack. Secrets can be synced
+  from Vault through the Vault Secrets Operator.
 type: application
 # Chart version — bump on any chart change.
 version: 0.1.0
@@ -24,3 +27,49 @@ keywords:
   - django
 annotations:
   artifacthub.io/license: EPL-2.0
+# Subcharts are vendored into charts/ by `helm dependency build` (Chart.lock
+# pins the resolved versions); `mise run helm-deps` wraps it. Renovate bumps
+# the pins (.github/renovate.json, helmv3 manager).
+dependencies:
+  # Celery broker (/0), result backend (/1) and cache (/2) — the same
+  # cloudpirates chart the eclipse-csi otterdog chart bundles. The workloads
+  # get their redis:// URLs from it (advisoryhub.valkeyEnv) whenever it is
+  # enabled; disable it to point the env Secret at an external Valkey/Redis.
+  - name: valkey
+    version: 0.26.1
+    repository: oci://registry-1.docker.io/cloudpirates
+    condition: valkey.enabled
+  # Dev/eval database (off by default — production uses an external
+  # PostgreSQL through DATABASE_URL). The app connects as a non-superuser
+  # role owning its database (advisoryhub.postgresEnv), so RLS is enforced.
+  - name: postgres
+    version: 0.22.1
+    repository: oci://registry-1.docker.io/cloudpirates
+    condition: postgres.enabled
+  # Dev/eval OIDC provider (off by default — production uses an external
+  # identity provider). start-dev Keycloak whose realm is imported at start
+  # (keycloak.realm.configFile — the minikube deployment passes
+  # dev/keycloak/realm.json with --set-file, so no realm or demo credential
+  # ships in this chart); the OIDC endpoints and client secret are wired
+  # into the app (advisoryhub.oidcEndpoint / advisoryhub.keycloakEnv).
+  - name: keycloak
+    version: 0.22.4
+    repository: oci://registry-1.docker.io/cloudpirates
+    condition: keycloak.enabled
+  # Dev/eval monitoring (off by default — production scrapes with the
+  # cluster's own Prometheus through metrics.serviceMonitor and loads the
+  # dashboards with metrics.grafanaDashboards). Prometheus server only: its
+  # whole config (scrape jobs advisoryhub-web/-worker, files/prometheus-rules.yaml)
+  # comes from this chart (templates/prometheus-config.yaml), its service
+  # discovery is namespaced (RoleBinding to the built-in `view` ClusterRole).
+  - name: prometheus
+    version: 31.0.0
+    repository: https://prometheus-community.github.io/helm-charts
+    condition: prometheus.enabled
+  # Grafana picks the files/dashboards/ ConfigMaps and the bundled-Prometheus
+  # datasource up through its sidecars (grafana-community: the grafana/grafana
+  # chart is deprecated).
+  - name: grafana
+    version: 14.7.0
+    repository: https://grafana-community.github.io/helm-charts
+    condition: grafana.enabled

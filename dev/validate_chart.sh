@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Render the Helm chart for each ci/ fixture and validate the manifests with
+# Render the Helm chart for each ci/ fixture (+ the minikube values-dev.yaml,
+# with the dev Keycloak realm it is deployed with) and validate the manifests with
 # kubeconform. ServiceMonitor / PrometheusRule schemas come from the datreeio
 # CRDs-catalog; Route (a native OpenShift API, absent from that catalog) is
 # validated against a vendored schema generated from openshift/api's CRD
@@ -20,8 +21,12 @@ else
   args+=(-schema-location "$CRD_SCHEMAS")
 fi
 
-for fixture in minimal okd vanilla; do
-  echo "=== kubeconform: ci/${fixture}-values.yaml ==="
-  helm template advisoryhub "$CHART" -f "$CHART/ci/${fixture}-values.yaml" \
+for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml ci/install-values.yaml values-dev.yaml; do
+  echo "=== kubeconform: ${values} ==="
+  extra=()
+  # values-dev.yaml enables the bundled Keycloak, whose realm is never a chart
+  # value: pass it the way `mise run minikube-deploy` does.
+  [ "$values" = values-dev.yaml ] && extra=(--set-file keycloak.realm.configFile=dev/keycloak/realm.json)
+  helm template advisoryhub "$CHART" -f "$CHART/${values}" "${extra[@]}" \
     | kubeconform "${args[@]}"
 done

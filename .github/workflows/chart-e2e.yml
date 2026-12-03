@@ -1,0 +1,85 @@
+name: Chart install test
+
+# Installs the Helm chart for real on a throwaway kind cluster — what the
+# render-only helm job of ci.yml cannot see: server-side apply (Helm 4's
+# default), hook ordering, probes, NetworkPolicies, migrations, an upgrade.
+# The scenario is dev/chart_e2e.sh (`mise run chart-e2e` locally) with
+# charts/advisoryhub/ci/install-values.yaml: helm install --wait, helm test,
+# /readyz and /metrics-by-pod-IP from inside a web pod, helm upgrade --wait.
+#
+# The image is built from the checkout (reusing the buildx cache that
+# release-image.yml fills), which needs the dhi.io login — same secrets and
+# same caveats as release-image.yml: DOCKER_HUB_USERNAME / DOCKER_HUB_TOKEN in
+# both the Actions and the Dependabot scope; fork PRs get no secrets and fail
+# at the base pull.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - charts/**
+      - dev/chart_e2e.sh
+      - Dockerfile
+      - .dockerignore
+      - docker/**
+      - pyproject.toml
+      - uv.lock
+      - gunicorn.conf.py
+      - config/**
+      - mise.toml
+      - .github/workflows/chart-e2e.yml
+  workflow_dispatch:
+
+concurrency:
+  group: chart-e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  install:
+    name: Install, test & upgrade on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # helm, kind (+ kubectl from the runner image) at the mise.toml pins.
+      # cache: false — the tools must not come from a poisonable actions cache
+      # in a job that builds the image (zizmor cache-poisoning, as release.yml).
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          cache: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to dhi.io (hardened base images)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_TOKEN }}
+
+      # Read-only use of release-image.yml's cache: this job never writes it.
+      - name: Build the image (local docker store)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: production
+          load: true
+          tags: advisoryhub:e2e
+          cache-from: type=gha
+
+      - name: Install test (dev/chart_e2e.sh)
+        env:
+          E2E_SKIP_BUILD: "1"
+        run: mise run chart-e2e

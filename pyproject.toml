@@ -11,7 +11,7 @@ dependencies = [
     # that way: Dependabot's pyproject writer resolves a dependency by its normalised
     # name and matches case-sensitively, so a capitalised `Django` was skipped and its
     # prefix match then overwrote the `django-htmx` entry instead (PR #16).
-    "django>=5.2.17,<5.3",
+    "django>=5.2.20,<5.3",
     "psycopg[binary]>=3.3.4",
     "mozilla-django-oidc>=4.0",
     "django-htmx>=1.29.0",

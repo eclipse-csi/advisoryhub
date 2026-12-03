@@ -8,9 +8,9 @@
 #   2. helm install with charts/advisoryhub/ci/install-values.yaml, --wait
 #      (post-install migrations included);
 #   3. helm test (the test pod → web /healthz, through the web NetworkPolicy);
-#   4. from inside a web pod: /readyz (database, cache, broker) and /metrics by
-#      pod IP — how any Prometheus scrapes it, the case DJANGO_ALLOWED_HOSTS
-#      alone answers with a 400;
+#   4. from inside a web pod: /readyz (database, cache, broker) and /metrics
+#      with Host: <pod-ip>:8000 — how any Prometheus scrapes it, the case
+#      DJANGO_ALLOWED_HOSTS alone answers with a 400;
 #   5. helm upgrade --wait (pre-upgrade migrations) and helm test again.
 #
 # Runs against its own kubeconfig, so the current kube-context of the caller is
@@ -109,10 +109,14 @@ print(body)
 assert '\"ok\"' in body, body
 "
 
-step "/metrics by pod IP ($pod_ip) — how Prometheus scrapes it"
+step "/metrics with Host: $pod_ip:8000 — how Prometheus scrapes it"
+# A scrape by pod IP arrives with Host: <pod-ip>:8000, which DJANGO_ALLOWED_HOSTS
+# alone answers with a 400 (the chart's POD_IP fixes it). What matters is the
+# Host header, so connect over loopback like /readyz above.
 in_web "
 import urllib.request
-r = urllib.request.urlopen('http://$pod_ip:8000/metrics', timeout=10)
+req = urllib.request.Request('http://127.0.0.1:8000/metrics', headers={'Host': '$pod_ip:8000'})
+r = urllib.request.urlopen(req, timeout=10)
 body = r.read().decode()
 assert r.status == 200 and '# HELP' in body, r.status
 print(r.status, len(body.splitlines()), 'lines')

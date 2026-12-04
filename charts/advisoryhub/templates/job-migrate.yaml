@@ -45,7 +45,9 @@ automountServiceAccountToken: false
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ include "advisoryhub.fullname" . }}-migrate
+  # <fullname>-migrate as a hook, <fullname>-migrate-<revision> with the
+  # release (advisoryhub.migrate.jobName).
+  name: {{ include "advisoryhub.migrate.jobName" . }}
   labels:
     {{- include "advisoryhub.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate

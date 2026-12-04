@@ -5,7 +5,8 @@ name: Chart install test
 # default), hook ordering, probes, NetworkPolicies, migrations, an upgrade.
 # The scenario is dev/chart_e2e.sh (`mise run chart-e2e` locally) with
 # charts/advisoryhub/ci/install-values.yaml: helm install --wait, helm test,
-# /readyz and /metrics-by-pod-IP from inside a web pod, helm upgrade --wait.
+# /readyz and /metrics-by-pod-IP from inside a web pod, helm upgrade --wait,
+# then a second install on an external PostgreSQL (pre-install hook Job).
 #
 # The image is built from the checkout (reusing the buildx cache that
 # release-image.yml fills), which needs the dhi.io login — same secrets and

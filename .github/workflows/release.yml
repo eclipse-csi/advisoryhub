@@ -90,7 +90,8 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
-          # Vendor the subcharts (Valkey, PostgreSQL) at the Chart.lock versions
+          # Vendor the subcharts (Valkey, PostgreSQL, Keycloak, Prometheus,
+          # Grafana) at the Chart.lock versions
           # into the package — `build`, not `update`: a lock out of sync with
           # Chart.yaml fails the release instead of re-resolving.
           helm dependency build charts/advisoryhub

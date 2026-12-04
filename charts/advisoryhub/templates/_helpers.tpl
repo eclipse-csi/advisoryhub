@@ -345,6 +345,37 @@ password
 {{- .Values.postgres.service.port | default 5432 -}}
 {{- end }}
 
+{{/*
+"true" when the migrate Job must be a plain resource created with the release
+rather than a pre-install/pre-upgrade hook: the release itself creates what the
+Job needs to start, which does not exist before Helm applies the release — the
+bundled PostgreSQL (postgres.enabled) or the env Secret written by the Vault
+Secrets Operator (vault.enabled). As a hook, the Job would wait for them while
+Helm waits for the hook before creating them: a deadlock. Always so on install
+with either enabled; on upgrade only when the dependency is not there yet (it
+was just enabled), seen through `lookup` — empty under `helm template` and
+GitOps tools, which render every revision as an install anyway.
+*/}}
+{{- define "advisoryhub.migrate.withRelease" -}}
+{{- $with := false -}}
+{{- if .Release.IsInstall -}}
+{{- $with = or .Values.postgres.enabled .Values.vault.enabled -}}
+{{- else -}}
+{{- if and .Values.vault.enabled (not (lookup "v1" "Secret" .Release.Namespace (include "advisoryhub.envSecretName" .))) -}}
+{{- $with = true -}}
+{{- end -}}
+{{- if and .Values.postgres.enabled (not (lookup "apps/v1" "StatefulSet" .Release.Namespace (include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "postgres")))) -}}
+{{- $with = true -}}
+{{- end -}}
+{{- end -}}
+{{- if $with }}true{{ end -}}
+{{- end }}
+
+{{/* Env vars the bundled Valkey provides to web/worker/beat (JSON list). */}}
+{{- define "advisoryhub.valkey.urlKeys" -}}
+{{- list "CELERY_BROKER_URL" "CELERY_RESULT_BACKEND" "CACHE_URL" | toJson -}}
+{{- end }}
+
 {{/* Secret holding the app role (the subchart's customUser) credentials. */}}
 {{- define "advisoryhub.postgres.userSecretName" -}}
 {{- if .Values.postgres.customUser.existingSecret -}}
@@ -454,6 +485,32 @@ The NetworkPolicy admits only networkPolicy.monitoringPeers to it. */ -}}
 {{- if and .metrics.enabled (not $.Values.networkPolicy.enabled) -}}
 {{- fail "valkey.metrics.enabled needs networkPolicy.enabled: the exporter's /scrape?target= endpoint authenticates to any target with the Valkey password, so only networkPolicy.monitoringPeers may reach it" -}}
 {{- end -}}
+{{- /* The bundled Valkey's URLs are container env, which beats the env
+Secret's envFrom. An env Secret still carrying them — a release that used an
+external Valkey/Redis before the chart bundled one — would be switched
+silently: tasks queued on the old broker stranded, an empty cache, the
+maintenance flag lost. Refuse instead, judging the env Secret the pods will
+get: with secrets.create, secrets.values (the live Secret is a hook rewritten
+only after this render); with secrets.existingSecret, the key NAMES of the
+live Secret where `lookup` works (helm CLI; empty under `helm template` and
+GitOps tools). With vault.enabled the three keys are never copied from Vault
+(advisoryhub.vault.envKeys), so there is nothing to check. */ -}}
+{{- $envKeys := list -}}
+{{- $source := "" -}}
+{{- if $.Values.secrets.create -}}
+{{- $envKeys = keys ($.Values.secrets.values | default dict) -}}
+{{- $source = "secrets.values" -}}
+{{- else if $.Values.secrets.existingSecret -}}
+{{- with lookup "v1" "Secret" $.Release.Namespace $.Values.secrets.existingSecret -}}
+{{- $envKeys = keys (.data | default dict) -}}
+{{- end -}}
+{{- $source = printf "Secret %s (secrets.existingSecret)" $.Values.secrets.existingSecret -}}
+{{- end -}}
+{{- range $k := include "advisoryhub.valkey.urlKeys" $ | fromJsonArray -}}
+{{- if has $k $envKeys -}}
+{{- fail (printf "valkey.enabled (the default) would override %s from %s with the bundled Valkey's: set valkey.enabled=false to keep your own Valkey/Redis, or remove CELERY_BROKER_URL, CELERY_RESULT_BACKEND and CACHE_URL from %s to switch to the bundled one" $k $source $source) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.postgres.enabled -}}
@@ -527,7 +584,7 @@ win over the same keys in the env Secret.
 
 {{/*
 Container env for the bundled PostgreSQL (web, worker, beat AND migrate —
-on first install the migrate Job is created alongside PostgreSQL). DATABASE_URL
+on install the migrate Job is created alongside PostgreSQL). DATABASE_URL
 connects as the subchart's customUser — a non-superuser role owning its
 database, so FORCE ROW LEVEL SECURITY applies — reading user, password and
 database from the same Secret keys the subchart uses, expanded by Kubernetes.
@@ -618,17 +675,29 @@ VALKEY_PASSWORD for the bundled Valkey.
 {{- printf "%s-valkey-credentials" .Release.Name -}}
 {{- end }}
 
-{{/* Env-var names copied from Vault into the env Secret (JSON list). */}}
+{{/*
+Env-var names copied from Vault into the env Secret (JSON list). The broker,
+results and cache URLs only with valkey.enabled=false — even through
+vault.extraEnvKeys: the bundled Valkey's URLs are container env, which a copy
+in the env Secret could only contradict (see advisoryhub.validate).
+*/}}
 {{- define "advisoryhub.vault.envKeys" -}}
-{{- $keys := list
-    "DJANGO_SECRET_KEY" "DATABASE_URL"
-    "CELERY_BROKER_URL" "CELERY_RESULT_BACKEND" "CACHE_URL"
+{{- $keys := list "DJANGO_SECRET_KEY" "DATABASE_URL" -}}
+{{- if not .Values.valkey.enabled -}}
+{{- $keys = concat $keys (include "advisoryhub.valkey.urlKeys" . | fromJsonArray) -}}
+{{- end -}}
+{{- $keys = concat $keys (list
     "OIDC_RP_CLIENT_ID" "OIDC_RP_CLIENT_SECRET"
     "EMAIL_HOST_USER" "EMAIL_HOST_PASSWORD"
     "PUB_REPO_TOKEN" "GITHUB_APP_WEBHOOK_SECRET"
     "ECLIPSE_API_CLIENT_ID" "ECLIPSE_API_CLIENT_SECRET"
-    "SENTRY_DSN" "ALTCHA_HMAC_KEY" "PMI_API_TOKEN" "SIMILARITY_LLM_API_KEY" -}}
-{{- concat $keys .Values.vault.extraEnvKeys | uniq | toJson -}}
+    "SENTRY_DSN" "ALTCHA_HMAC_KEY" "PMI_API_TOKEN" "SIMILARITY_LLM_API_KEY") .Values.vault.extraEnvKeys | uniq -}}
+{{- if .Values.valkey.enabled -}}
+{{- range include "advisoryhub.valkey.urlKeys" . | fromJsonArray -}}
+{{- $keys = without $keys . -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $keys -}}
 {{- end }}
 
 {{/*

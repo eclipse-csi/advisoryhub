@@ -109,6 +109,18 @@ inside the cluster; turn on `networkPolicy.enabled` so only the release's
 pods can reach it. For TLS (`rediss://`) or HA, set `valkey.enabled: false`
 and put the three URLs of an external Valkey in the env Secret.
 
+Valkey is bundled **by default**, and its URLs take precedence over the env
+Secret's. Upgrading a release whose broker and cache came from the env Secret
+therefore needs `valkey.enabled: false` to keep them. The chart refuses to
+render while the env Secret still holds `CELERY_BROKER_URL`,
+`CELERY_RESULT_BACKEND` or `CACHE_URL` with the bundled Valkey on: it
+checks `secrets.values` with `secrets.create`, and a `secrets.existingSecret`
+only where `lookup` works (helm CLI). With `vault.enabled`, the three keys
+are copied from Vault only when `valkey.enabled: false`. To switch to the
+bundled Valkey instead, drain the old broker, then remove the three URLs
+from the env Secret. Tasks still queued there are not moved, and the cache
+(maintenance flag included) starts empty.
+
 Every other `valkey.*` value goes to the subchart (resources, persistence,
 `metrics.enabled` for its `redis_exporter`, …) — see the chart README. The
 chart refuses `valkey.metrics.enabled` without `networkPolicy.enabled`: the
@@ -314,25 +326,28 @@ TLS-redirect at the edge is the ingress controller's job; the app's
 
 1. **pre-install/pre-upgrade hook**: a Job runs
    `python manage.py migrate --noinput` (and, when `secrets.create` is used,
-   the chart-managed Secret is hook-created first). Old pods keep serving
+   the chart-managed Secret is hook-created first). It runs before any
+   release resource exists, so with `serviceAccount.create` it gets its own
+   hook ServiceAccount, `<fullname>-migrate` (same annotations, deleted once
+   the Job succeeds), rather than the pods' one. Old pods keep serving
    while migrations run, so **migrations must stay backward-compatible one
    release back**; destructive schema changes need a two-release dance. The
    Job gets no Valkey URLs — at pre-install the bundled Valkey does not exist
    yet, and migrations need neither broker nor cache. When the release itself
    creates the database (`postgres.enabled`) or the env Secret
-   (`vault.enabled`), neither exists at pre-install: the first install
-   creates the Job **with the release** instead (a plain resource — Argo CD
-   runs it as a `Sync` hook), and it waits for the VSO-synced Secret and
-   (bundled) for PostgreSQL to accept connections. Web, worker and beat wait
+   (`vault.enabled`), neither exists at pre-install: the install (and an
+   upgrade that enables either) creates the Job **with the release** instead
+   (a plain resource), and it waits for the VSO-synced Secret and (bundled)
+   for PostgreSQL to accept connections. Web, worker and beat wait
    for the schema in their `wait-for-migrations` initContainer
    (`manage.py migrate --check`), so beat cannot fire a task at an empty
    database; `helm install --wait` converges once the Job is done. (A
-   post-install hook would deadlock under `--wait` and Argo CD's PostSync,
-   which only run it once the pods are ready.)
+   post-install hook would deadlock under `--wait`, which only runs it once
+   the pods are ready.)
 2. Deployments roll: web (RollingUpdate, `maxUnavailable: 0`), worker
    (RollingUpdate, 120 s warm shutdown for in-flight publications), beat
    (singleton, Recreate). The bundled Valkey StatefulSet comes up alongside
-   them on first install; until it is ready, web stays out of rotation
+   them on install; until it is ready, web stays out of rotation
    (`/readyz` probes the broker) and the worker retries the broker
    connection.
 3. `helm test advisoryhub -n advisoryhub` curls `/healthz` through the web
@@ -347,10 +362,14 @@ keeps the version readable. Local deployments leave it empty.
 Verify:
 
 ```sh
-kubectl -n advisoryhub logs job/advisoryhub-migrate
 kubectl -n advisoryhub get deploy,po -l app.kubernetes.io/instance=advisoryhub
 curl -fsS https://advisoryhub.apps.<cluster-domain>/healthz
 ```
+
+The migration logs are in `kubectl -n advisoryhub logs job/advisoryhub-migrate`
+while the Job exists: Helm deletes the hook Job, with its logs, once it
+succeeds, and keeps a failed one until the next attempt; the Job created with
+the release (bundled PostgreSQL or Vault) stays until the next upgrade.
 
 First-run only: complete the
 [production bootstrap](./installation.md#2-production-first-run-bootstrap) —
@@ -449,7 +468,9 @@ realm, §9), and `helm-docs-check`. `.github/workflows/chart-e2e.yml` runs
 `chart-e2e` on chart, image and settings changes: the chart installed for
 real on kind (`ci/install-values.yaml` — bundled PostgreSQL and Valkey,
 NetworkPolicies on), `helm test`, `/readyz` and `/metrics` by pod IP from a
-web pod, a pod outside the allowed peers blocked, then `helm upgrade`. It
+web pod, a pod outside the allowed peers blocked while an allowed one gets
+through, then `helm upgrade`, and a fresh install on an external PostgreSQL
+(migrations as a pre-install hook). It
 builds the image, so it needs the `dhi.io` credentials (`DOCKER_HUB_*`, as
 `release-image.yml`).
 

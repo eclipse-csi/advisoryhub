@@ -53,7 +53,7 @@ nameOverride: ""
 fullnameOverride: ""
 
 serviceAccount:
-  # -- Create the pods' ServiceAccount.
+  # -- Create the pods' ServiceAccount. The migrate Job, when a pre-install/pre-upgrade hook, then gets its own: `<fullname>-migrate`, a hook created just before it with the same annotations and deleted once it succeeds — the pods' one does not exist yet at pre-install.
   create: true
   # -- ServiceAccount name.
   # @default -- the release fullname
@@ -295,15 +295,18 @@ extraEnvFrom: []
 # CELERY_RESULT_BACKEND (/1) and CACHE_URL (/2) as container `env` built from
 # the subchart's Service, the password coming from its Secret through a
 # secretKeyRef ($(VALKEY_PASSWORD) expansion) — it never lands in the
-# ConfigMap or the pod spec. Container `env` beats `envFrom`, so these URLs win
-# over the same keys in the env Secret. The migrate hook Job gets none:
+# ConfigMap or the pod spec. Container `env` beats `envFrom`, so these URLs
+# would win over the same keys in the env Secret: the chart refuses to render
+# while secrets.values or the secrets.existingSecret Secret still holds them
+# (the latter only where `lookup` works: helm CLI), and never copies them from
+# Vault (vault.enabled). The migrate hook Job gets none:
 # migrations need neither the broker nor the cache, and at pre-install the
 # subchart's Secret does not exist yet.
 #
 # Set enabled: false to run against an external Valkey/Redis — managed, TLS
 # (rediss://) — and put the three URLs in the env Secret.
 valkey:
-  # -- Deploy the bundled Valkey ([cloudpirates `valkey` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)) and wire the broker, results and cache URLs into web, worker and beat. `false`: the three URLs come from the env Secret (external Valkey/Redis with `noeviction`).
+  # -- Deploy the bundled Valkey ([cloudpirates `valkey` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)) and wire the broker, results and cache URLs into web, worker and beat. `false`: the three URLs come from the env Secret (external Valkey/Redis with `noeviction`). Refused while the env Secret still holds those URLs: a release upgraded from an external Valkey sets `false` to keep it.
   enabled: true
   # -- `standalone` only — the app speaks plain `redis://` to one endpoint; the chart refuses Sentinel, external replicas and TLS (use an external Valkey for those).
   architecture: standalone
@@ -352,11 +355,12 @@ valkey:
 # role created at initdb that owns its database — so FORCE ROW LEVEL
 # SECURITY applies (INV-CONF-2) and the trusted pg_trgm extension can be
 # created by the migrations. User, password and database are read from the
-# subchart's customUser Secret ($(…) expansion). On first install the migrate
-# Job is then created with the release (the database does not exist at
-# pre-install): it waits for PostgreSQL to accept connections, and the app
-# pods wait for the migrations. Enable it at install time — switching an
-# existing release to it is a data migration.
+# subchart's customUser Secret ($(…) expansion). The database does not exist
+# at pre-install, so the install creates the migrate Job with the release: it
+# waits for PostgreSQL to accept connections, and the app pods wait for the
+# migrations.
+# Enable it at install time — switching an existing release to it is a data
+# migration.
 postgres:
   # -- DEV/EVAL ONLY — deploy a PostgreSQL ([cloudpirates `postgres` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres)) and wire `DATABASE_URL`. Single instance, no TLS, no backups; production keeps PostgreSQL external.
   enabled: false
@@ -553,10 +557,12 @@ grafana:
 #     GITHUB_APP_PRIVATE_KEY → github-app-private-key (ghsa.enabled).
 #   VaultStaticSecret → Secret <release>-valkey-credentials (valkeyPassword):
 #     VALKEY_PASSWORD, for the bundled Valkey.
-# All keys live at <secretMount>/<secretPath> (KV v2). Since VSO creates the
-# env Secret after Helm applies the release, the first install creates the
-# migrate Job with the release (it starts once the Secret exists) and the app
-# pods wait for the migrations.
+# All keys live at <secretMount>/<secretPath> (KV v2). CELERY_BROKER_URL,
+# CELERY_RESULT_BACKEND and CACHE_URL are copied only with valkey.enabled:
+# false (the bundled Valkey provides them). Since VSO creates the env Secret
+# after Helm applies the release, the install creates the migrate Job with the
+# release (it starts once the Secret exists) and the app pods wait for the
+# migrations.
 vault:
   # -- Sync the secrets from Vault through the Vault Secrets Operator — see [Secrets from Vault](#secrets-from-vault-vault). Mutually exclusive with `secrets.existingSecret` / `secrets.create`.
   enabled: false
@@ -580,7 +586,7 @@ vault:
   rolloutRestart: true
   # -- Source the bundled Valkey's password from Vault (`VALKEY_PASSWORD`) instead of the subchart's generated one — set `valkey.auth.existingSecret: <release>-valkey-credentials` alongside.
   valkeyPassword: true
-  # -- Additional env-var names to copy from Vault into the env Secret (any setting of docs/operations/configuration.md).
+  # -- Additional env-var names to copy from Vault into the env Secret (any setting of docs/operations/configuration.md). `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` and `CACHE_URL` are dropped while `valkey.enabled`.
   extraEnvKeys: []
 
 # ===========================================================================
@@ -754,9 +760,9 @@ beat:
   extraVolumeMounts: []
 
 migrate:
-  # -- Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except on the first install when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`): the Job is then a plain release resource (Argo CD: a Sync hook) the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies.
+  # -- Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install, or on an upgrade that enables either: the Job is then a plain release resource the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies.
   enabled: true
-  # -- Hold web, worker and beat in an init container until `manage.py migrate --check` passes — needed when the migrate Job runs alongside the pods (`postgres.enabled` / `vault.enabled` on first install); on other installs and upgrades it passes at once.
+  # -- Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once.
   waitForMigrations: true
   # -- Job `backoffLimit`.
   backoffLimit: 1

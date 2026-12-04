@@ -9,10 +9,15 @@ PostgreSQL's).
 */}}
 
 {{/*
-Deduplicate a rendered env list by name: a later entry replaces an earlier
-one but keeps the earlier one's position, so $(VAR) references still resolve
-against variables defined before them (Kubernetes expands only those). Pass
-the YAML text of the list.
+Deduplicate a rendered env list by name, then order it by its $(VAR)
+references. A later entry replaces an earlier one of the same name (taking
+its position). Kubernetes expands $(VAR) only against variables defined
+BEFORE the entry, so an entry is then moved after every entry of the list it
+references: an override of DATABASE_URL using $(DB_HOST) from extraEnv lands
+after DB_HOST, and a chart URL using $(VALKEY_PASSWORD) stays after an
+overridden VALKEY_PASSWORD. Otherwise the order is kept (stable); a reference
+cycle keeps the remaining entries in their order. Pass the YAML text of the
+list.
 */}}
 {{- define "advisoryhub.dedupeEnv" -}}
 {{- $order := list -}}
@@ -23,9 +28,42 @@ the YAML text of the list.
 {{- end -}}
 {{- $_ := set $byName $e.name $e -}}
 {{- end -}}
-{{- $out := list -}}
+{{- $deps := dict -}}
 {{- range $n := $order -}}
+{{- $e := index $byName $n -}}
+{{- $d := list -}}
+{{- if kindIs "string" $e.value -}}
+{{- range $ref := regexFindAll "\\$\\([A-Za-z_][A-Za-z0-9_]*\\)" $e.value -1 -}}
+{{- $ref = trimSuffix ")" (trimPrefix "$(" $ref) -}}
+{{- if and (hasKey $byName $ref) (ne $ref $n) -}}
+{{- $d = append $d $ref -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $deps $n $d -}}
+{{- end -}}
+{{- $out := list -}}
+{{- $done := dict -}}
+{{- range $pass := until (len $order) -}}
+{{- range $n := $order -}}
+{{- if not (hasKey $done $n) -}}
+{{- $ready := true -}}
+{{- range $ref := index $deps $n -}}
+{{- if not (hasKey $done $ref) -}}
+{{- $ready = false -}}
+{{- end -}}
+{{- end -}}
+{{- if $ready -}}
 {{- $out = append $out (index $byName $n) -}}
+{{- $_ := set $done $n true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $n := $order -}}
+{{- if not (hasKey $done $n) -}}
+{{- $out = append $out (index $byName $n) -}}
+{{- end -}}
 {{- end -}}
 {{- with $out }}{{ toYaml . }}{{ end -}}
 {{- end }}
@@ -94,13 +132,15 @@ the YAML text of the list.
 
 {{/*
 initContainers of web/worker/beat (migrate.enabled + migrate.waitForMigrations):
-hold the pod until `manage.py migrate --check` passes. On a first install where
-the release itself creates the database (postgres.enabled) or the env Secret
-(vault.enabled) the migrate Job is created alongside the Deployments
-(templates/job-migrate.yaml) — without this, beat fires its periodic tasks and
-web serves on a schema-less database ("relation … does not exist"; /readyz's
-SELECT 1 does not notice). On upgrades the pre-upgrade Job has already run and
-the check passes at once. Same image, env and mounts as the workload; python
+hold the pod until `manage.py migrate --check` passes. When the release itself
+creates the database (postgres.enabled) or the env Secret (vault.enabled) — on
+install, or on an upgrade that enables them — the migrate Job runs alongside
+the Deployments (templates/job-migrate.yaml): without this,
+beat fires its periodic tasks and web serves on a schema-less database
+("relation … does not exist"; /readyz's SELECT 1 does not notice). Otherwise
+the pre-install/pre-upgrade Job has already run and the check passes at once.
+Same image and env as the workload, with /tmp and the workload's
+extraVolumeMounts; python
 rather than a shell loop (the image has none), and no command so that the image
 ENTRYPOINT registers the arbitrary UID first. Gives up after
 migrate.activeDeadlineSeconds + 5 min with a pointer to the Job (the kubelet
@@ -129,7 +169,7 @@ initContainers:
             # error otherwise (database unreachable, broken settings, ...).
             last = (r.stderr.strip().splitlines() or ["migrations pending"])[-1][:300]
             if time.monotonic() > deadline:
-                sys.exit("migrations still not applied: " + last + " — kubectl logs job/{{ include "advisoryhub.fullname" $ctx }}-migrate")
+                sys.exit("migrations still not applied: " + last + " — kubectl -n {{ $ctx.Release.Namespace }} logs job/{{ include "advisoryhub.fullname" $ctx }}-migrate")
             print("waiting for the migrations (migrate Job): " + last, flush=True)
             time.sleep(5)
         print("migrations applied", flush=True)
@@ -151,9 +191,14 @@ initContainers:
       {{- toYaml $env | nindent 6 }}
     resources:
       {{- toYaml $w.resources | nindent 6 }}
+    {{- /* The workload's extraVolumeMounts too: its env may point at files
+    there, e.g. a DATABASE_URL with sslrootcert=/etc/db-ca/ca.crt. */}}
     volumeMounts:
       - name: tmp
         mountPath: /tmp
+      {{- with $w.extraVolumeMounts }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
 {{- end }}
 {{- end }}
 

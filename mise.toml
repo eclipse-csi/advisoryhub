@@ -129,7 +129,7 @@ run = "uv run zizmor --offline .github/workflows"
 
 # ---- Helm chart (charts/advisoryhub) ---------------------------------------
 [tasks.helm-deps]
-description = "Vendor the chart's subcharts (bundled Valkey, PostgreSQL, Keycloak) into charts/advisoryhub/charts/ from Chart.lock — skipped when already present at the locked version"
+description = "Vendor the chart's subcharts (bundled Valkey, PostgreSQL, Keycloak, Prometheus, Grafana) into charts/advisoryhub/charts/ from Chart.lock — skipped when already present at the locked version"
 # lint/template fail outright without them. Skipping when present keeps the
 # offline `helm-validate -- -i` usable after a first fetch; `helm dependency
 # build` itself fails when Chart.lock is out of sync with Chart.yaml (refresh

@@ -2,17 +2,41 @@
 {{- /*
 When the release itself creates the database (postgres.enabled) or the env
 Secret (vault.enabled — written by the Vault Secrets Operator from a
-VaultStaticSecret), neither exists at pre-install. The FIRST install then
-renders this Job as a plain release resource, created alongside them: it waits
-for the database (initContainer) / the Secret, migrates, and the app pods wait
-for it in their wait-for-migrations initContainer. Not a post-install hook:
-`helm install --wait` (and Argo CD's PostSync) only runs those once the pods
-are ready — which they never become before the migrations: a deadlock. Argo CD
-renders with `helm template` (always an "install"): the Sync hook annotation
-makes it run the Job during the sync. Upgrades are a pre-upgrade hook, as
-always.
+VaultStaticSecret), neither exists before Helm applies the release. The
+install — and an upgrade that enables either (advisoryhub.migrate.withRelease)
+— then renders this Job as a plain release resource, created alongside them:
+it waits for the database (initContainer) / the Secret, migrates, and the app
+pods wait for it in their wait-for-migrations initContainer. Not a
+post-install hook: `helm install --wait` only runs those once the pods are
+ready — which they never become before the migrations: a deadlock. Every
+other upgrade is a pre-upgrade hook, as always.
 */}}
-{{- $firstRunCreatesDeps := and .Release.IsInstall (or .Values.postgres.enabled .Values.vault.enabled) }}
+{{- $withRelease := include "advisoryhub.migrate.withRelease" . }}
+{{- $hookServiceAccount := and .Values.serviceAccount.create (not $withRelease) }}
+{{- if $hookServiceAccount }}
+# The pods' ServiceAccount is a regular release resource, created only after
+# the pre-install hooks: a hook Job using it could not create its pod on a
+# fresh install ("serviceaccount not found"). The hook Job gets its own,
+# created just before it with the same annotations, deleted with it on
+# success.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "advisoryhub.fullname" . }}-migrate
+  labels:
+    {{- include "advisoryhub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    {{- with .Values.serviceAccount.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+# The app never talks to the Kubernetes API.
+automountServiceAccountToken: false
+---
+{{- end }}
 # Database migrations — run exactly once per install/upgrade, before the new
 # pods serve (an initContainer would run once per pod per restart and race
 # across replicas; the pods' wait-for-migrations initContainer only checks).
@@ -25,18 +49,13 @@ metadata:
   labels:
     {{- include "advisoryhub.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate
+  {{- if not $withRelease }}
   annotations:
-    {{- if $firstRunCreatesDeps }}
-    # Argo CD: run during the sync (not PostSync, which would wait for the
-    # pods); recreated on each sync — migrate is idempotent.
-    argocd.argoproj.io/hook: Sync
-    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
-    {{- else }}
     "helm.sh/hook": pre-install,pre-upgrade
     "helm.sh/hook-weight": "1"
     # Failed Jobs persist for debugging; the next attempt replaces them.
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
-    {{- end }}
+  {{- end }}
 spec:
   backoffLimit: {{ .Values.migrate.backoffLimit }}
   activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
@@ -53,11 +72,11 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "advisoryhub.serviceAccountName" . }}
+      serviceAccountName: {{ ternary (printf "%s-migrate" (include "advisoryhub.fullname" .)) (include "advisoryhub.serviceAccountName" .) $hookServiceAccount }}
       securityContext:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
       {{- if .Values.postgres.enabled }}
-      # On first install the bundled PostgreSQL starts alongside this Job:
+      # On install the bundled PostgreSQL starts alongside this Job:
       # wait until it accepts TCP connections (its entrypoint only listens on
       # TCP once initdb — including the app-role creation — is done). Python,
       # not sh: the image has no shell.

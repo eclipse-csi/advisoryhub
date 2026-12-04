@@ -94,8 +94,15 @@ Operator. Check the sync with:
 {{- end }}
 
 {{- if .Values.migrate.enabled }}
+{{- if include "advisoryhub.migrate.withRelease" . }}
 
-Migrations ran as {{ if and .Release.IsInstall (or .Values.postgres.enabled .Values.vault.enabled) }}a Job created with the release (the app pods waited for it){{ else }}a {{ ternary "pre-install" "pre-upgrade" .Release.IsInstall }} hook Job{{ end }}. Inspect the last run:
+Migrations ran as a Job created with the release (the app pods waited for
+it); the Job is kept until the next upgrade. Its logs:
+{{- else }}
+
+Migrations run as a {{ ternary "pre-install" "pre-upgrade" .Release.IsInstall }} hook Job, deleted with its logs once it
+succeeds. A failed one is kept until the next attempt replaces it; its logs:
+{{- end }}
 
   kubectl -n {{ .Release.Namespace }} logs job/{{ include "advisoryhub.fullname" . }}-migrate
 {{- end }}

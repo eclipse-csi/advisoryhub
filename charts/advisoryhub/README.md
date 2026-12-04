@@ -652,11 +652,11 @@ subchart bumps (review-only).
 | grafana.rbac.create | bool | `false` | Keep `false`: the subchart's own Role would let Grafana's ServiceAccount read every Secret of the namespace as well (env Secret, key files, database and Valkey passwords). The chart renders instead a Role limited to the ConfigMaps of the release namespace, bound to that ServiceAccount (`templates/grafana-rbac.yaml`). |
 | grafana.rbac.namespaced | bool | `true` | Only with `create: true`: a namespaced Role, not a ClusterRole. |
 | grafana.sidecar.dashboards.enabled | bool | `true` | Load this release's dashboard ConfigMaps (files/dashboards/). |
-| grafana.sidecar.dashboards.label | string | `"advisoryhub_grafana_dashboard"` | Label selecting the dashboard ConfigMaps: this chart's own, not the conventional `grafana_dashboard: "1"` they also carry for the cluster's Grafana. |
+| grafana.sidecar.dashboards.label | string | `"advisoryhub_grafana_dashboard"` | Label selecting the dashboard ConfigMaps: this chart's own, not the conventional `grafana_dashboard: "1"` they carry for the cluster's Grafana with `metrics.grafanaDashboards.enabled`. |
 | grafana.sidecar.dashboards.labelValue | string | `"{{ .Release.Name }}"` | Its value, templated: the release name — another release in the namespace has its own dashboards (same uids). |
 | grafana.sidecar.dashboards.resource | string | `"configmap"` | Watch ConfigMaps only — the subchart's default `both` would also watch Secrets, which the chart's Role does not grant. |
 | grafana.sidecar.datasources.enabled | bool | `true` | Load this release's datasource ConfigMap (the bundled Prometheus). |
-| grafana.sidecar.datasources.label | string | `"grafana_datasource"` | Label selecting the datasource ConfigMaps. |
+| grafana.sidecar.datasources.label | string | `"advisoryhub_grafana_datasource"` | Label selecting the datasource ConfigMaps: this chart's own key, not the conventional `grafana_datasource` that another Grafana's sidecar may watch (whatever the value). |
 | grafana.sidecar.datasources.labelValue | string | `"{{ .Release.Name }}"` | Its value, templated: the release name — another release in the namespace has its own datasource (same uid, its own Prometheus). |
 | grafana.sidecar.datasources.resource | string | `"configmap"` | Watch ConfigMaps only (see `dashboards.resource`). |
 | grafana.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Grafana resources. |
@@ -761,7 +761,7 @@ subchart bumps (review-only).
 | metrics.serviceMonitor.labels | object | `{}` | Extra labels for Prometheus discovery, e.g. `{release: kube-prometheus-stack}`. |
 | metrics.prometheusRule.enabled | bool | `false` | Bundled alert rules as a PrometheusRule. |
 | metrics.prometheusRule.labels | object | `{}` | PrometheusRule labels. |
-| metrics.grafanaDashboards.enabled | bool | `false` | Bundled dashboards as ConfigMaps for the Grafana sidecar (always rendered with the bundled Grafana). |
+| metrics.grafanaDashboards.enabled | bool | `false` | Bundled dashboards as ConfigMaps for the cluster's Grafana sidecar (label `grafana_dashboard: "1"`). The bundled Grafana gets them regardless, under its own label. |
 | metrics.grafanaDashboards.labels | object | `{}` | Dashboard ConfigMap labels. |
 | metrics.grafanaDashboards.annotations | object | `{}` | Dashboard ConfigMap annotations. |
 | metrics.grafanaDashboards.datasourceUid | string | `"prometheus"` | Datasource uid the dashboards' `advisoryhub-prometheus` is rewritten to (empty keeps it) — also the uid of the bundled Grafana's datasource. |

@@ -4,8 +4,10 @@
 {{- $name := base $path | trimSuffix ".json" }}
 ---
 # Grafana-sidecar dashboard ConfigMap: label grafana_dashboard: "1" for the
-# cluster's Grafana, advisoryhub_grafana_dashboard: <release> for the bundled
-# one (this release's dashboards only — another release has the same uids). The
+# cluster's Grafana, only with metrics.grafanaDashboards.enabled (no import it
+# was not asked for); advisoryhub_grafana_dashboard: <release> for the bundled
+# one, only with grafana.enabled (this release's dashboards only — another
+# release has the same uids). The
 # JSON is a verbatim copy of dev/observability/grafana/dashboards/ except the
 # datasource uid, rewritten to metrics.grafanaDashboards.datasourceUid.
 apiVersion: v1
@@ -14,8 +16,12 @@ metadata:
   name: {{ include "advisoryhub.fullname" $root }}-{{ $name }}
   labels:
     {{- include "advisoryhub.labels" $root | nindent 4 }}
+    {{- if $root.Values.metrics.grafanaDashboards.enabled }}
     grafana_dashboard: "1"
+    {{- end }}
+    {{- if $root.Values.grafana.enabled }}
     advisoryhub_grafana_dashboard: {{ $root.Release.Name | quote }}
+    {{- end }}
     {{- with $root.Values.metrics.grafanaDashboards.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

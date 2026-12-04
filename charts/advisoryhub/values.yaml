@@ -516,7 +516,7 @@ grafana:
     dashboards:
       # -- Load this release's dashboard ConfigMaps (files/dashboards/).
       enabled: true
-      # -- Label selecting the dashboard ConfigMaps: this chart's own, not the conventional `grafana_dashboard: "1"` they also carry for the cluster's Grafana.
+      # -- Label selecting the dashboard ConfigMaps: this chart's own, not the conventional `grafana_dashboard: "1"` they carry for the cluster's Grafana with `metrics.grafanaDashboards.enabled`.
       label: advisoryhub_grafana_dashboard
       # -- Its value, templated: the release name — another release in the namespace has its own dashboards (same uids).
       labelValue: "{{ .Release.Name }}"
@@ -525,8 +525,8 @@ grafana:
     datasources:
       # -- Load this release's datasource ConfigMap (the bundled Prometheus).
       enabled: true
-      # -- Label selecting the datasource ConfigMaps.
-      label: grafana_datasource
+      # -- Label selecting the datasource ConfigMaps: this chart's own key, not the conventional `grafana_datasource` that another Grafana's sidecar may watch (whatever the value).
+      label: advisoryhub_grafana_datasource
       # -- Its value, templated: the release name — another release in the namespace has its own datasource (same uid, its own Prometheus).
       labelValue: "{{ .Release.Name }}"
       # -- Watch ConfigMaps only (see `dashboards.resource`).
@@ -844,7 +844,7 @@ metrics:
     # -- PrometheusRule labels.
     labels: {}
   grafanaDashboards:
-    # -- Bundled dashboards as ConfigMaps for the Grafana sidecar (always rendered with the bundled Grafana).
+    # -- Bundled dashboards as ConfigMaps for the cluster's Grafana sidecar (label `grafana_dashboard: "1"`). The bundled Grafana gets them regardless, under its own label.
     enabled: false
     # -- Dashboard ConfigMap labels.
     labels: {}

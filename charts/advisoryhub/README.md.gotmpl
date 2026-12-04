@@ -176,7 +176,9 @@ uses the cluster's own monitoring through the
 - **Grafana shows the bundled dashboards.** Its sidecars load the
   `files/dashboards/` ConfigMaps (rendered whenever `grafana.enabled`) and a
   datasource ConfigMap pointing at the bundled Prometheus under the uid the
-  dashboards use (`metrics.grafanaDashboards.datasourceUid`). Without the
+  dashboards use (`metrics.grafanaDashboards.datasourceUid`) — this
+  release's only, selected by labels set to the release name: another
+  release in the namespace has the same uids. Without the
   bundled Prometheus, declare that datasource in `grafana.datasources`. The
   admin password is generated into the `<release>-grafana` Secret.
 - **RBAC limited to ConfigMaps.** The subchart's own Role would also grant
@@ -364,7 +366,10 @@ controller via `podAnnotations`.
   Secret (`vault.enabled`), neither exists at pre-install: the install (and
   an upgrade that enables either) then creates the Job as a plain release
   resource, not a post-install hook — `helm install --wait` only runs those
-  once the pods are ready, which would deadlock. The app pods hold
+  once the pods are ready, which would deadlock. That Job is named after the
+  release revision (`<fullname>-migrate-<revision>`): a retried install or
+  upgrade gets a fresh Job instead of the failed one back (a finished Job
+  never runs again, and its pod template is immutable). The app pods hold
   in a `wait-for-migrations` initContainer (`manage.py migrate --check`) until
   the schema is there, so nothing runs on an unmigrated database. The hook
   Job runs before any release resource exists, so it has its own

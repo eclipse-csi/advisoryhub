@@ -104,7 +104,7 @@ Migrations run as a {{ ternary "pre-install" "pre-upgrade" .Release.IsInstall }}
 succeeds. A failed one is kept until the next attempt replaces it; its logs:
 {{- end }}
 
-  kubectl -n {{ .Release.Namespace }} logs job/{{ include "advisoryhub.fullname" . }}-migrate
+  kubectl -n {{ .Release.Namespace }} logs job/{{ include "advisoryhub.migrate.jobName" . }}
 {{- end }}
 
 Verify health:

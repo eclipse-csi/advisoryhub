@@ -176,7 +176,9 @@ uses the cluster's own monitoring through the
 - **Grafana shows the bundled dashboards.** Its sidecars load the
   `files/dashboards/` ConfigMaps (rendered whenever `grafana.enabled`) and a
   datasource ConfigMap pointing at the bundled Prometheus under the uid the
-  dashboards use (`metrics.grafanaDashboards.datasourceUid`). Without the
+  dashboards use (`metrics.grafanaDashboards.datasourceUid`) — this
+  release's only, selected by labels set to the release name: another
+  release in the namespace has the same uids. Without the
   bundled Prometheus, declare that datasource in `grafana.datasources`. The
   admin password is generated into the `<release>-grafana` Secret.
 - **RBAC limited to ConfigMaps.** The subchart's own Role would also grant
@@ -364,7 +366,10 @@ controller via `podAnnotations`.
   Secret (`vault.enabled`), neither exists at pre-install: the install (and
   an upgrade that enables either) then creates the Job as a plain release
   resource, not a post-install hook — `helm install --wait` only runs those
-  once the pods are ready, which would deadlock. The app pods hold
+  once the pods are ready, which would deadlock. That Job is named after the
+  release revision (`<fullname>-migrate-<revision>`): a retried install or
+  upgrade gets a fresh Job instead of the failed one back (a finished Job
+  never runs again, and its pod template is immutable). The app pods hold
   in a `wait-for-migrations` initContainer (`manage.py migrate --check`) until
   the schema is there, so nothing runs on an unmigrated database. The hook
   Job runs before any release resource exists, so it has its own
@@ -645,13 +650,13 @@ subchart bumps (review-only).
 | grafana.enabled | bool | `false` | DEV/EVAL — deploy Grafana ([grafana-community chart](https://github.com/grafana-community/helm-charts/tree/main/charts/grafana)) with the bundled dashboards (and the bundled Prometheus as datasource). Production uses its own Grafana (`metrics.grafanaDashboards`). |
 | grafana.rbac.create | bool | `false` | Keep `false`: the subchart's own Role would let Grafana's ServiceAccount read every Secret of the namespace as well (env Secret, key files, database and Valkey passwords). The chart renders instead a Role limited to the ConfigMaps of the release namespace, bound to that ServiceAccount (`templates/grafana-rbac.yaml`). |
 | grafana.rbac.namespaced | bool | `true` | Only with `create: true`: a namespaced Role, not a ClusterRole. |
-| grafana.sidecar.dashboards.enabled | bool | `true` | Load the `grafana_dashboard: "1"` ConfigMaps (files/dashboards/). |
-| grafana.sidecar.dashboards.label | string | `"grafana_dashboard"` | Label selecting the dashboard ConfigMaps. |
-| grafana.sidecar.dashboards.labelValue | string | `"1"` | Its value. |
+| grafana.sidecar.dashboards.enabled | bool | `true` | Load this release's dashboard ConfigMaps (files/dashboards/). |
+| grafana.sidecar.dashboards.label | string | `"advisoryhub_grafana_dashboard"` | Label selecting the dashboard ConfigMaps: this chart's own, not the conventional `grafana_dashboard: "1"` they also carry for the cluster's Grafana. |
+| grafana.sidecar.dashboards.labelValue | string | `"{{ .Release.Name }}"` | Its value, templated: the release name — another release in the namespace has its own dashboards (same uids). |
 | grafana.sidecar.dashboards.resource | string | `"configmap"` | Watch ConfigMaps only — the subchart's default `both` would also watch Secrets, which the chart's Role does not grant. |
-| grafana.sidecar.datasources.enabled | bool | `true` | Load the `grafana_datasource: "1"` ConfigMap (the bundled Prometheus). |
+| grafana.sidecar.datasources.enabled | bool | `true` | Load this release's datasource ConfigMap (the bundled Prometheus). |
 | grafana.sidecar.datasources.label | string | `"grafana_datasource"` | Label selecting the datasource ConfigMaps. |
-| grafana.sidecar.datasources.labelValue | string | `"1"` | Its value. |
+| grafana.sidecar.datasources.labelValue | string | `"{{ .Release.Name }}"` | Its value, templated: the release name — another release in the namespace has its own datasource (same uid, its own Prometheus). |
 | grafana.sidecar.datasources.resource | string | `"configmap"` | Watch ConfigMaps only (see `dashboards.resource`). |
 | grafana.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Grafana resources. |
 | grafana.testFramework.enabled | bool | `false` | No `helm test` pod of the subchart (the chart's own `tests` covers the app). |
@@ -727,7 +732,7 @@ subchart bumps (review-only).
 | beat.extraEnv | list | `[]` | Extra env for beat only — wins over `extraEnv` and the chart's variables of the same name. |
 | beat.extraVolumes | list | `[]` | Extra volumes for beat. |
 | beat.extraVolumeMounts | list | `[]` | Extra volume mounts for beat. |
-| migrate.enabled | bool | `true` | Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install, or on an upgrade that enables either: the Job is then a plain release resource the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies. |
+| migrate.enabled | bool | `true` | Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install, or on an upgrade that enables either: the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies. |
 | migrate.waitForMigrations | bool | `true` | Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once. |
 | migrate.backoffLimit | int | `1` | Job `backoffLimit`. |
 | migrate.activeDeadlineSeconds | int | `600` | Job `activeDeadlineSeconds`. |

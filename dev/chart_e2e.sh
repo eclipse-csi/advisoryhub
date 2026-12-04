@@ -64,11 +64,11 @@ created=0
 
 cleanup() {
   status=$?
-  [ "$status" -ne 0 ] && [ "$created" = 1 ] && diagnose
-  if [ "$created" = 1 ] && [ "${E2E_KEEP:-0}" = 1 ]; then
+  [[ "$status" -ne 0 ]] && [[ "$created" = 1 ]] && diagnose
+  if [[ "$created" = 1 ]] && [[ "${E2E_KEEP:-0}" = 1 ]]; then
     echo "kept: kind cluster '$cluster' (KUBECONFIG=$KUBECONFIG)"
   else
-    if [ "$created" = 1 ]; then
+    if [[ "$created" = 1 ]]; then
       kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
     fi
     rm -rf "$workdir"
@@ -79,10 +79,11 @@ trap cleanup EXIT
 
 # Run python inside a web pod (the image has no shell, no curl).
 in_web() {
-  kubectl -n "$ns" exec "$web_pod" -c web -- python -c "$1"
+  local code="$1"
+  kubectl -n "$ns" exec "$web_pod" -c web -- python -c "$code"
 }
 
-if [ "${E2E_SKIP_BUILD:-0}" != 1 ]; then
+if [[ "${E2E_SKIP_BUILD:-0}" != 1 ]]; then
   step "build $image"
   docker build --target production -t "$image" .
 fi
@@ -98,11 +99,17 @@ helm install "$release" "$chart" -n "$ns" --create-namespace -f "$values" \
   --wait --timeout 10m
 
 # migrate_job_in WHAT [NAMESPACE]: is the migrate Job in `helm get WHAT`
-# (manifest|hooks) of the current revision? Through a file: `grep -q` exiting
-# early would make helm fail on SIGPIPE under pipefail.
+# (manifest|hooks) of the current revision? Through a file, and no `grep -q`
+# on a pipe: exiting early would make the writer fail on SIGPIPE under
+# pipefail.
 migrate_job_in() {
-  helm get "$1" "$release" -n "${2:-$ns}" >"$workdir/helm-get-$1.yaml"
-  grep -qx "  name: $release-migrate" "$workdir/helm-get-$1.yaml"
+  local what="$1" namespace="${2:-$ns}"
+  helm get "$what" "$release" -n "$namespace" >"$workdir/helm-get-$what.yaml"
+  # The Job's name (sets migrate_job): <release>-migrate as a hook,
+  # <release>-migrate-<revision> with the release.
+  migrate_job="$(awk '/^kind: /{job = ($2 == "Job")} job && /^  name: /{print $2}' \
+    "$workdir/helm-get-$what.yaml" | grep -Ex "$release-migrate(-[0-9]+)?" || true)"
+  [[ -n "$migrate_job" ]]
 }
 
 step "no app pod ran before the install migrations"
@@ -110,13 +117,14 @@ step "no app pod ran before the install migrations"
 # alongside the Deployments (no pre-install database): web/worker/beat
 # must have waited in wait-for-migrations, and nothing may have hit a missing
 # table. `helm install --wait` converging at all proves there is no deadlock.
-migrate_job_in manifest && ! migrate_job_in hooks \
+! migrate_job_in hooks && migrate_job_in manifest && [[ "$migrate_job" == "$release-migrate-1" ]] \
   || { echo "the install did not create the migrate Job with the release" >&2; exit 1; }
+echo "migrate Job: $migrate_job, with the release"
 for component in web worker beat; do
   codes="$(kubectl -n "$ns" get pod -l app.kubernetes.io/instance="$release",app.kubernetes.io/component="$component" \
     -o jsonpath='{range .items[*]}{.status.initContainerStatuses[?(@.name=="wait-for-migrations")].state.terminated.exitCode}{" "}{end}')"
   echo "$component wait-for-migrations exit codes: $codes"
-  [ -n "${codes// /}" ] && [ -z "$(echo "$codes" | tr -d '0 ')" ] || { echo "wait-for-migrations did not complete on $component" >&2; exit 1; }
+  [[ -n "${codes// /}" ]] && [[ -z "$(echo "$codes" | tr -d '0 ')" ]] || { echo "wait-for-migrations did not complete on $component" >&2; exit 1; }
 done
 if kubectl -n "$ns" logs -l app.kubernetes.io/instance="$release",app.kubernetes.io/component=worker --tail=-1 2>&1 \
      | grep -E 'relation "[^"]+" does not exist'; then
@@ -185,10 +193,10 @@ except urllib.error.HTTPError:
 # Control: with the helm-test pod's labels (an allowed peer) the same probe
 # must get through, or a "blocked" below would prove nothing.
 phase="$(np_probe np-probe-allowed "app.kubernetes.io/name=advisoryhub,app.kubernetes.io/instance=$release,app.kubernetes.io/component=test")"
-[ "$phase" = Succeeded ] || { echo "the allowed probe did not reach web (phase: $phase)" >&2; exit 1; }
+[[ "$phase" = Succeeded ]] || { echo "the allowed probe did not reach web (phase: $phase)" >&2; exit 1; }
 echo "allowed peer reached web"
 phase="$(np_probe np-probe app.kubernetes.io/name=np-probe)"
-[ "$phase" = Failed ] || { echo "np-probe reached web (phase: $phase) — NetworkPolicies not enforced" >&2; exit 1; }
+[[ "$phase" = Failed ]] || { echo "np-probe reached web (phase: $phase) — NetworkPolicies not enforced" >&2; exit 1; }
 echo "blocked, as expected"
 
 step "helm upgrade (pre-upgrade migrations)"
@@ -198,9 +206,9 @@ helm upgrade "$release" "$chart" -n "$ns" -f "$values" \
 # The database exists now: the Job must be a pre-upgrade hook again, not a
 # release resource — the template of a Job is immutable, so a release resource
 # would break the first upgrade that changes the image.
-migrate_job_in hooks && ! migrate_job_in manifest \
+! migrate_job_in manifest && migrate_job_in hooks && [[ "$migrate_job" == "$release-migrate" ]] \
   || { echo "the upgrade did not run the migrate Job as a pre-upgrade hook" >&2; exit 1; }
-echo "migrate Job: pre-upgrade hook"
+echo "migrate Job: $migrate_job, pre-upgrade hook"
 helm test "$release" -n "$ns" --timeout 5m
 
 step "fresh install with pre-install hook migrations (external PostgreSQL)"
@@ -254,8 +262,9 @@ helm install "$release" "$chart" -n "$hook_ns" -f "$values" \
   --set postgres.enabled=false \
   --set-string "secrets.values.DATABASE_URL=postgres://postgres:$extdb_password@extdb:5432/postgres" \
   --wait --timeout 10m
-migrate_job_in hooks "$hook_ns" && ! migrate_job_in manifest "$hook_ns" \
+! migrate_job_in manifest "$hook_ns" && migrate_job_in hooks "$hook_ns" \
+  && [[ "$migrate_job" == "$release-migrate" ]] \
   || { echo "the migrate Job was not a pre-install hook" >&2; exit 1; }
-echo "migrate Job: pre-install hook"
+echo "migrate Job: $migrate_job, pre-install hook"
 
 step "chart install test passed"

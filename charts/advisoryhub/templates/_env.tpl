@@ -169,7 +169,7 @@ initContainers:
             # error otherwise (database unreachable, broken settings, ...).
             last = (r.stderr.strip().splitlines() or ["migrations pending"])[-1][:300]
             if time.monotonic() > deadline:
-                sys.exit("migrations still not applied: " + last + " — kubectl -n {{ $ctx.Release.Namespace }} logs job/{{ include "advisoryhub.fullname" $ctx }}-migrate")
+                sys.exit("migrations still not applied: " + last + " — kubectl -n {{ $ctx.Release.Namespace }} logs --tail=100 -l app.kubernetes.io/instance={{ $ctx.Release.Name }},app.kubernetes.io/component=migrate")
             print("waiting for the migrations (migrate Job): " + last, flush=True)
             time.sleep(5)
         print("migrations applied", flush=True)

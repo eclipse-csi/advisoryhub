@@ -381,10 +381,12 @@ kubectl -n advisoryhub get deploy,po -l app.kubernetes.io/instance=advisoryhub
 curl -fsS https://advisoryhub.apps.<cluster-domain>/healthz
 ```
 
-The migration logs are in `kubectl -n advisoryhub logs job/advisoryhub-migrate`
-while the Job exists: Helm deletes the hook Job, with its logs, once it
-succeeds, and keeps a failed one until the next attempt; the Job created with
-the release (bundled PostgreSQL or Vault) stays until the next upgrade.
+The migration logs are in
+`kubectl -n advisoryhub logs -l app.kubernetes.io/instance=advisoryhub,app.kubernetes.io/component=migrate`
+while the Job exists: Helm deletes the hook Job (`advisoryhub-migrate`), with
+its logs, once it succeeds, and keeps a failed one until the next attempt;
+the Job created with the release (bundled PostgreSQL or Vault,
+`advisoryhub-migrate-<revision>`) stays until the next upgrade.
 
 First-run only: complete the
 [production bootstrap](./installation.md#2-production-first-run-bootstrap) —
@@ -548,10 +550,12 @@ as in production.
 - **Port-forward**: once web is rolled out, `minikube-deploy` makes sure a
   background `kubectl port-forward svc/ingress-nginx-controller 9443:443` is
   running (`dev/minikube_forward.sh`; pid and log under
-  `$XDG_RUNTIME_DIR/advisoryhub-minikube/`). It targets the ingress
+  `$XDG_RUNTIME_DIR/advisoryhub-minikube-<uid>/`). It targets the ingress
   controller, not the app pods, so redeploys keep it; a dead one (e.g. after
   `minikube stop`) is restarted by the next `minikube-deploy` or
   `mise run minikube-forward`, and `mise run minikube-forward-stop` stops it.
+  It fails when another process holds port 9443 — another profile's forward
+  included — instead of pointing you at the wrong cluster.
 - **HTTPS is required**: production settings redirect plain HTTP, so the
   browser goes through ingress-nginx (TLS) rather than a port-forward to
   the web Service. `*.localhost` resolves to the loopback in browsers — no

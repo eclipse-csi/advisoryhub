@@ -292,10 +292,11 @@ Pass (dict "ctx" $ "chart" "valkey").
 {{- end -}}
 {{- end }}
 
-{{/* In-cluster DNS name of the subchart's Service. */}}
+{{/* In-cluster DNS name of the subchart's Service — in the release namespace
+(advisoryhub.validate refuses a namespace override). */}}
 {{- define "advisoryhub.sub.host" -}}
 {{- $v := index .ctx.Values .chart -}}
-{{- printf "%s.%s.svc" (include "advisoryhub.sub.fullname" .) (default .ctx.Release.Namespace $v.namespaceOverride) -}}
+{{- printf "%s.%s.svc" (include "advisoryhub.sub.fullname" .) .ctx.Release.Namespace -}}
 {{- with $v.clusterDomain }}.{{ . }}{{ end -}}
 {{- end }}
 
@@ -369,6 +370,24 @@ Upgrades & rollback — a plain Job's pod template is immutable).
 {{- end -}}
 {{- end -}}
 {{- if $with }}true{{ end -}}
+{{- end }}
+
+{{/*
+Name of the migrate Job. As a hook, <fullname>-migrate: before-hook-creation
+replaces the previous run. Created with the release (advisoryhub.migrate.withRelease),
+suffixed with the release revision: a Job's pod template is immutable and a
+finished Job never runs again, so a retried install/upgrade (e.g. after the
+Job hit its deadline waiting for a Secret VSO had not synced yet) must get a
+fresh Job, not the failed one back. Helm deletes the previous revision's Job
+with the resources the new revision no longer renders. At most 63 characters.
+*/}}
+{{- define "advisoryhub.migrate.jobName" -}}
+{{- $base := printf "%s-migrate" (include "advisoryhub.fullname" .) -}}
+{{- if include "advisoryhub.migrate.withRelease" . -}}
+{{- printf "%s-%d" ($base | trunc 56 | trimSuffix "-") (int .Release.Revision) -}}
+{{- else -}}
+{{- $base | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
 {{- end }}
 
 {{/* Env vars the bundled Valkey provides to web/worker/beat (JSON list). */}}
@@ -461,6 +480,16 @@ Render-time guards: refuse settings the app cannot work with. Included once,
 from configmap.yaml.
 */}}
 {{- define "advisoryhub.validate" -}}
+{{- /* The bundled services run in the release namespace: the app reads their
+Secrets there (secretKeyRef — a Secret cannot be referenced across
+namespaces), and the NetworkPolicies select their pods there. */ -}}
+{{- range $chart, $key := dict "valkey" "namespaceOverride" "postgres" "namespaceOverride" "keycloak" "namespaceOverride" "grafana" "namespaceOverride" "prometheus" "forceNamespace" -}}
+{{- $v := index $.Values $chart -}}
+{{- $override := index $v $key -}}
+{{- if and $v.enabled $override (ne (toString $override) $.Release.Namespace) -}}
+{{- fail (printf "%s.%s (%s) is not supported: the bundled %s runs in the release namespace (%s), where the app reads its Secret and the NetworkPolicies select its pods" $chart $key $override $chart $.Release.Namespace) -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.valkey.enabled -}}
 {{- with .Values.valkey -}}
 {{- if ne (toString .config.maxMemoryPolicy) "noeviction" -}}

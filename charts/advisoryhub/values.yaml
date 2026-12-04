@@ -512,21 +512,21 @@ grafana:
     namespaced: true
   sidecar:
     dashboards:
-      # -- Load the `grafana_dashboard: "1"` ConfigMaps (files/dashboards/).
+      # -- Load this release's dashboard ConfigMaps (files/dashboards/).
       enabled: true
-      # -- Label selecting the dashboard ConfigMaps.
-      label: grafana_dashboard
-      # -- Its value.
-      labelValue: "1"
+      # -- Label selecting the dashboard ConfigMaps: this chart's own, not the conventional `grafana_dashboard: "1"` they also carry for the cluster's Grafana.
+      label: advisoryhub_grafana_dashboard
+      # -- Its value, templated: the release name — another release in the namespace has its own dashboards (same uids).
+      labelValue: "{{ .Release.Name }}"
       # -- Watch ConfigMaps only — the subchart's default `both` would also watch Secrets, which the chart's Role does not grant.
       resource: configmap
     datasources:
-      # -- Load the `grafana_datasource: "1"` ConfigMap (the bundled Prometheus).
+      # -- Load this release's datasource ConfigMap (the bundled Prometheus).
       enabled: true
       # -- Label selecting the datasource ConfigMaps.
       label: grafana_datasource
-      # -- Its value.
-      labelValue: "1"
+      # -- Its value, templated: the release name — another release in the namespace has its own datasource (same uid, its own Prometheus).
+      labelValue: "{{ .Release.Name }}"
       # -- Watch ConfigMaps only (see `dashboards.resource`).
       resource: configmap
   # -- Grafana resources.
@@ -762,7 +762,7 @@ beat:
   extraVolumeMounts: []
 
 migrate:
-  # -- Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install, or on an upgrade that enables either: the Job is then a plain release resource the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies.
+  # -- Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install, or on an upgrade that enables either: the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies.
   enabled: true
   # -- Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once.
   waitForMigrations: true

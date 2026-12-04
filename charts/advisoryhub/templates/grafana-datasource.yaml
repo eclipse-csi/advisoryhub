@@ -3,8 +3,11 @@
 Datasource of the bundled Grafana: the bundled Prometheus, under the uid the
 files/dashboards/ JSONs are rewritten to (metrics.grafanaDashboards.datasourceUid,
 "advisoryhub-prometheus" when that is empty). Loaded by this release's Grafana
-datasource sidecar only (label grafana_datasource: <release>): another release
-in the namespace has the same uid for its own Prometheus.
+datasource sidecar only, through a label key of its own
+(advisoryhub_grafana_datasource: <release>): a Grafana sidecar watching the
+conventional grafana_datasource key — whatever its value, by default — would
+otherwise import a datasource pointing at this dev/eval Prometheus, and
+another release in the namespace has the same uid for its own.
 */ -}}
 apiVersion: v1
 kind: ConfigMap
@@ -12,7 +15,7 @@ metadata:
   name: {{ include "advisoryhub.fullname" . }}-grafana-datasource
   labels:
     {{- include "advisoryhub.labels" . | nindent 4 }}
-    grafana_datasource: {{ .Release.Name | quote }}
+    advisoryhub_grafana_datasource: {{ .Release.Name | quote }}
 data:
   advisoryhub-prometheus.yaml: |
     apiVersion: 1

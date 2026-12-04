@@ -55,17 +55,19 @@ oc new-project advisoryhub   # OKD; `kubectl create namespace advisoryhub` elsew
 kubectl -n advisoryhub create secret generic advisoryhub-env \
   --from-literal=DJANGO_SECRET_KEY="$(python3 -c 'import secrets;print(secrets.token_urlsafe(64))')" \
   --from-literal=DATABASE_URL='postgres://advisoryhub:…@postgres.example.org:5432/advisoryhub' \
+  --from-literal=CELERY_BROKER_URL='rediss://:…@valkey.example.org:6379/0' \
+  --from-literal=CELERY_RESULT_BACKEND='rediss://:…@valkey.example.org:6379/1' \
+  --from-literal=CACHE_URL='rediss://:…@valkey.example.org:6379/2' \
   --from-literal=OIDC_RP_CLIENT_ID='advisoryhub' \
   --from-literal=OIDC_RP_CLIENT_SECRET='…' \
   --from-literal=EMAIL_HOST_USER='…' \
   --from-literal=EMAIL_HOST_PASSWORD='…'
-  # optional extras: PUB_REPO_TOKEN, GITHUB_APP_WEBHOOK_SECRET,
+  # The three Valkey URLs point at the external Valkey/Redis (the default).
+  # With the bundled one (valkey.enabled, §2.1) leave them out: the chart
+  # wires its own and refuses these.
+  # Optional extras: PUB_REPO_TOKEN, GITHUB_APP_WEBHOOK_SECRET,
   # ECLIPSE_API_CLIENT_ID/_SECRET, SENTRY_DSN, ALTCHA_HMAC_KEY,
   # PMI_API_TOKEN, SIMILARITY_LLM_API_KEY
-  # unless valkey.enabled (external Valkey/Redis, the default):
-  #   CELERY_BROKER_URL='rediss://:…@valkey.example.org:6379/0'
-  #   CELERY_RESULT_BACKEND='rediss://:…@valkey.example.org:6379/1'
-  #   CACHE_URL='rediss://:…@valkey.example.org:6379/2'
 
 # 2. Key-files secret — mounted as files at /etc/advisoryhub/keys.
 kubectl -n advisoryhub create secret generic advisoryhub-keys \

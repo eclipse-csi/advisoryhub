@@ -42,7 +42,7 @@ pubRepo:
   url: git@github.com:example/advisories.git
 
 valkey:
-  enabled: false
+  enabled: false # the default, kept explicit: this fixture IS the external-Valkey case
 
 web:
   autoscaling:

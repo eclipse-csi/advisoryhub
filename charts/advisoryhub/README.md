@@ -2,9 +2,9 @@
 
 Deploys AdvisoryHub — web (gunicorn), Celery worker, Celery beat — from the
 single image published at `ghcr.io/eclipse-csi/advisoryhub`, plus a migration
-hook Job, Route/Ingress exposure, probes, PDB/HPA, NetworkPolicies, a bundled
-Valkey (Celery broker, results, cache), an optional bundled PostgreSQL,
-Keycloak (OIDC provider), Prometheus and Grafana for dev/eval, secrets synced
+hook Job, Route/Ingress exposure, probes, PDB/HPA, NetworkPolicies, an
+optional bundled Valkey (Celery broker, results, cache) and, for dev/eval,
+PostgreSQL, Keycloak (OIDC provider), Prometheus and Grafana, secrets synced
 from Vault (Vault Secrets Operator), and optional prometheus-operator / Grafana
 wiring for the cluster's own monitoring.
 
@@ -24,13 +24,12 @@ from a single value.
 - **OIDC provider** (confidential client — [OIDC provider](#oidc-provider-oidc)).
   `keycloak.enabled: true` bundles a Keycloak for dev/eval only (see
   [Bundled Keycloak](#bundled-keycloak-keycloak--deveval-only)).
+- **Valkey/Redis** (Celery broker and results, cache) with
+  `--maxmemory-policy noeviction`: its broker (`/0`), results (`/1`) and
+  cache (`/2`) URLs in the env Secret. `valkey.enabled: true` bundles one
+  instead (next section).
 - **SMTP relay** · **publication Git repository** (SSH deploy key or token).
 - Pull secret for ghcr.io if the image is private (`imagePullSecrets`).
-
-Valkey is **bundled** by default (next section). With `valkey.enabled: false`
-it becomes a prerequisite too: a Valkey/Redis with `--maxmemory-policy
-noeviction`, its broker (`/0`), results (`/1`) and cache (`/2`) URLs in the
-env Secret.
 
 ## Bundled Valkey (`valkey.*`)
 
@@ -52,16 +51,18 @@ depends on:
   chart refuses to render while the env Secret still holds
   `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` or `CACHE_URL`. It checks
   `secrets.values` with `secrets.create`, and the key names of the
-  `secrets.existingSecret` Secret where `lookup` works (helm CLI, not GitOps
-  renders); with `vault.enabled` the three keys are simply not copied from
-  Vault. **Upgrading a release that used an external Valkey/Redis**: set
-  `valkey.enabled: false` to keep it. Otherwise remove the three URLs from the
-  env Secret first; tasks still queued on the old broker are not moved, and
-  the cache (maintenance flag included) starts empty.
+  `secrets.existingSecret` Secret through `lookup` (helm CLI); with
+  `vault.enabled` the three keys are simply not copied from
+  Vault. **Switching a release from an external Valkey/Redis to the bundled
+  one**: remove the three URLs from the env Secret first; tasks still queued
+  on the old broker are not moved, and the cache (maintenance flag included)
+  starts empty.
 - **The migrate hook Job gets no Valkey env**: migrations need neither
   broker nor cache, and at pre-install the subchart's Secret doesn't exist.
-- **GitOps renders** (no `lookup`) would regenerate the subchart's password
-  on every sync: source it from Vault instead (`vault.valkeyPassword`).
+- **The password can come from Vault** (`vault.valkeyPassword`) instead of
+  the subchart's generated one: rotated there, the pods restart on it.
+- **Its own ServiceAccount, no token** (`valkey.serviceAccount.create`):
+  Valkey never talks to the Kubernetes API.
 - **`maxmemory-policy noeviction` is enforced.** The subchart defaults to
   `allkeys-lru`, which would silently drop broker messages; the chart fails
   to render with anything but `noeviction`. `maxMemory: 256mb` under a 512Mi
@@ -206,8 +207,8 @@ the env-var names, verbatim:
 | `OIDC_RP_CLIENT_ID` | unless `oidc.clientId` is set in the values (it is not secret) | env |
 | `OIDC_RP_CLIENT_SECRET` | always, unless `keycloak.enabled` (dev/eval: generated) | env |
 | `DATABASE_URL` | unless `postgres.enabled` (dev/eval) | env |
-| `VALKEY_PASSWORD` | `valkey.enabled` (default) and `vault.valkeyPassword` (default) — URL-safe characters only (it is embedded in `redis://` URLs); set `valkey.auth.existingSecret: <release>-valkey-credentials` | `<release>-valkey-credentials` |
-| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | only with `valkey.enabled: false` (external Valkey) — not copied otherwise, even through `vault.extraEnvKeys` | env |
+| `VALKEY_PASSWORD` | `valkey.enabled` and `vault.valkeyPassword` (default) — URL-safe characters only (it is embedded in `redis://` URLs); set `valkey.auth.existingSecret: <release>-valkey-credentials` | `<release>-valkey-credentials` |
+| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | unless `valkey.enabled` — never copied with the bundled Valkey on, even through `vault.extraEnvKeys` | env |
 | `PUB_REPO_SSH_KEY` | `pubRepo.auth: ssh` (default) — the whole private key, line breaks kept | key files, `pub-repo-ssh-key` |
 | `PUB_REPO_TOKEN` | `pubRepo.auth: token` | env |
 | `GITHUB_APP_PRIVATE_KEY` | `ghsa.enabled` — the App's PEM key | key files, `github-app-private-key` |
@@ -234,6 +235,21 @@ the env-var names, verbatim:
   Keycloak's admin and OIDC client secret, Grafana's admin.
 - Mutually exclusive with `secrets.existingSecret` / `secrets.create` and
   their `files.*` twins (refused at render).
+- **Moving an existing release to Vault**: VSO only writes Secrets it
+  created, and refuses one of the same name that Helm does not manage — the
+  `<fullname>-env` Secret of `secrets.create` (a hook while `migrate.enabled`,
+  so Helm leaves it behind), or a Secret you created yourself, used as
+  `existingSecret` / `files.existingSecret` and named `<fullname>-env` /
+  `<fullname>-keys`. `kubectl describe vaultstaticsecret` reports it, and
+  the pods keep the old values. Back such a Secret up, then either delete it
+  just before the upgrade (for the env Secret, the migrate Job then waits for
+  the synced one, as on install), or set `vault.adoptExistingSecrets: true`
+  so that VSO overwrites it; it then belongs to its `VaultStaticSecret` and
+  is deleted with it. Nothing to do for the `<fullname>-keys` Secret of
+  `secrets.files.create`: a plain release resource, deleted by Helm in that
+  upgrade, after which VSO writes its own (VSO also re-creates a Secret it
+  owns as soon as it is deleted). An `existingSecret` of another name is left
+  alone: delete it once the release runs on Vault.
 - Every destination sets `excludeRaw`: VSO otherwise adds a `_raw` key with
   the whole Vault entry, which `envFrom` would expose as an env var.
 - `vault.rolloutRestart` (default on) makes VSO restart the consuming
@@ -257,7 +273,7 @@ container. Keys are plain env-var names from
 |---|---|
 | `DJANGO_SECRET_KEY` | yes |
 | `DATABASE_URL` | yes, unless `postgres.enabled` |
-| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | only with `valkey.enabled: false` — refused with the bundled Valkey on (see [Bundled Valkey](#bundled-valkey-valkey)) |
+| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | yes, unless `valkey.enabled` — refused with the bundled Valkey on (see [Bundled Valkey](#bundled-valkey-valkey)) |
 | `OIDC_RP_CLIENT_ID`*, `OIDC_RP_CLIENT_SECRET` | yes — the secret may instead come through an `extraEnv` `secretKeyRef` ([OIDC provider](#oidc-provider-oidc)) |
 | `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` | if SMTP needs auth |
 | `PUB_REPO_TOKEN` | only with `pubRepo.auth: token` |
@@ -433,6 +449,14 @@ every source.
 config changes). `helm rollback` rolls pods back but **never un-runs
 migrations** — that's the other half of the backward-compatibility contract.
 
+**Install and upgrade with the helm CLI** (or a controller that runs Helm's
+own install/upgrade): the migrate Job, the render-time guards and the
+generated passwords rely on Helm hooks and `lookup`. Applying the output of
+`helm template` is not supported: every render then looks like an install,
+so with `postgres.enabled` or `vault.enabled` the migrate Job stays a plain
+Job, and Kubernetes refuses to change its pod template (immutable) on the
+next image bump.
+
 ## Chart development
 
 ```sh
@@ -574,10 +598,10 @@ subchart bumps (review-only).
 | secrets.files.defaultMode | int | `0440` | File mode — `0440`, not `0400`: Secret-volume files are root-owned and the arbitrary runtime UID reads them through the fsGroup (ssh's key-permission check only applies to keys the caller owns). |
 | extraEnv | list | `[]` | Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name (the env map's, the bundled subcharts' URLs/credentials), keeping its position. |
 | extraEnvFrom | list | `[]` | Extra `envFrom` sources for every container, e.g. `[{secretRef: {name: another-secret}}]`. |
-| valkey.enabled | bool | `true` | Deploy the bundled Valkey ([cloudpirates `valkey` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)) and wire the broker, results and cache URLs into web, worker and beat. `false`: the three URLs come from the env Secret (external Valkey/Redis with `noeviction`). Refused while the env Secret still holds those URLs: a release upgraded from an external Valkey sets `false` to keep it. |
+| valkey.enabled | bool | `false` | Deploy the bundled Valkey ([cloudpirates `valkey` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)) and wire the broker, results and cache URLs into web, worker and beat. `false` (the default): the three URLs come from the env Secret (external Valkey/Redis with `noeviction`). Refused while the env Secret still holds those URLs: remove them to switch a release to the bundled Valkey. |
 | valkey.architecture | string | `"standalone"` | `standalone` only — the app speaks plain `redis://` to one endpoint; the chart refuses Sentinel, external replicas and TLS (use an external Valkey for those). |
 | valkey.auth.enabled | bool | `true` | Required by this chart (refused when `false`). |
-| valkey.auth.password | string | `""` | Leave empty: the subchart generates a random 32-char alphanumeric password and keeps it across upgrades through `lookup` — NOT in a GitOps render, which regenerates it (use Vault there). |
+| valkey.auth.password | string | `""` | Leave empty: the subchart generates a random 32-char alphanumeric password and keeps it across upgrades through `lookup` (helm CLI) — or take it from Vault (`vault.valkeyPassword`). |
 | valkey.auth.existingSecret | string | `""` | Secret holding the password (URL-safe characters only — it is embedded in `redis://` URLs). With `vault.valkeyPassword`, `<release>-valkey-credentials` (the chart tells you). |
 | valkey.auth.existingSecretPasswordKey | string | `"password"` | Key of the password in `existingSecret`. |
 | valkey.config.maxMemoryPolicy | string | `"noeviction"` | LOAD-BEARING (architecture.md §6.1): an eviction would silently drop broker messages and rate-limit/maintenance keys. The subchart defaults to `allkeys-lru`; the chart refuses anything but `noeviction`. |
@@ -586,6 +610,7 @@ subchart bumps (review-only).
 | valkey.persistence.size | string | `"1Gi"` | Volume size (the RDB snapshot is tiny). |
 | valkey.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Valkey resources (`maxMemory` must stay below the limit). |
 | valkey.podSecurityContext | object | `{"seccompProfile":{"type":"RuntimeDefault"}}` | Merged into the subchart's (fsGroup 1000, UID 999/1000). On OpenShift the subchart drops the fixed UID/GID/fsGroup itself so restricted-v2 assigns them — detected from the `route.openshift.io` API at install, or forced with `valkey.targetPlatform: openshift` (offline `helm template`). |
+| valkey.serviceAccount.create | bool | `true` | Valkey's own ServiceAccount, whose token is not mounted (the subchart's `automountToken: false`) — otherwise it runs as the namespace's `default` one, token mounted. Valkey never talks to the Kubernetes API. |
 | valkey.metrics.enabled | bool | `false` | `redis_exporter` sidecar (port 9121). Requires `networkPolicy.enabled` (refused otherwise): its `/scrape?target=` endpoint authenticates to any target with the Valkey password, so only `networkPolicy.monitoringPeers` may reach it. |
 | postgres.enabled | bool | `false` | DEV/EVAL ONLY — deploy a PostgreSQL ([cloudpirates `postgres` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres)) and wire `DATABASE_URL`. Single instance, no TLS, no backups; production keeps PostgreSQL external. |
 | postgres.customUser.name | string | `"advisoryhub"` | Application role — required by this chart (a superuser is never subject to row-level security, INV-CONF-2). Its password is generated into `<release>-postgres-custom-user-credentials` and kept across upgrades, or set `postgres.customUser.existingSecret` (keys `CUSTOM_USER`, `CUSTOM_DB`, `CUSTOM_PASSWORD`; URL-safe password). |
@@ -640,6 +665,7 @@ subchart bumps (review-only).
 | vault.secretPath | string | `""` | Path inside the mount, e.g. `advisoryhub/prod`. |
 | vault.operator.refreshAfter | string | `"30s"` | How often VSO re-reads Vault. |
 | vault.rolloutRestart | bool | `true` | Restart the consuming workloads when VSO writes a changed Secret (rotation without `kubectl rollout restart`). |
+| vault.adoptExistingSecrets | bool | `false` | Let VSO take over an existing `<fullname>-env`, `<fullname>-keys` or `<release>-valkey-credentials` Secret that Helm does not manage (its `destination.overwrite`): the env Secret left by `secrets.create` (a hook), or one you created yourself and used as `existingSecret`. VSO refuses them otherwise, and the pods keep the stale values. The adopted Secret is then owned by its VaultStaticSecret and deleted with it — back it up first. See [Secrets from Vault](#secrets-from-vault-vault). |
 | vault.valkeyPassword | bool | `true` | Source the bundled Valkey's password from Vault (`VALKEY_PASSWORD`) instead of the subchart's generated one — set `valkey.auth.existingSecret: <release>-valkey-credentials` alongside. |
 | vault.extraEnvKeys | list | `[]` | Additional env-var names to copy from Vault into the env Secret (any setting of docs/operations/configuration.md). `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` and `CACHE_URL` are dropped while `valkey.enabled`. |
 | web.replicaCount | int | `2` | web (gunicorn) replicas. |

@@ -57,13 +57,20 @@ diagnose() {
   echo "::endgroup::"
 }
 
+# Set once `kind create cluster` succeeded: only a cluster this run created is
+# deleted — never one kept by an earlier E2E_KEEP=1 run under the same name
+# (kind create then fails on the name, or the build fails before it).
+created=0
+
 cleanup() {
   status=$?
-  [ "$status" -ne 0 ] && diagnose
-  if [ "${E2E_KEEP:-0}" = 1 ]; then
+  [ "$status" -ne 0 ] && [ "$created" = 1 ] && diagnose
+  if [ "$created" = 1 ] && [ "${E2E_KEEP:-0}" = 1 ]; then
     echo "kept: kind cluster '$cluster' (KUBECONFIG=$KUBECONFIG)"
   else
-    kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
+    if [ "$created" = 1 ]; then
+      kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
+    fi
     rm -rf "$workdir"
   fi
   exit "$status"
@@ -82,6 +89,7 @@ fi
 
 step "kind cluster $cluster"
 kind create cluster --name "$cluster" --wait 120s
+created=1
 kind load docker-image "$image" --name "$cluster"
 
 step "helm install"

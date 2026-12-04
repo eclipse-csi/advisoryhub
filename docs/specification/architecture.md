@@ -832,8 +832,8 @@ Run a worker with `celery -A config worker -l info`. Run beat with
 **Ops:** the broker (db0), result backend (db1) and cache (db2) share one Valkey
 instance. Run it with `--maxmemory-policy noeviction` (the default) so an eviction
 can never silently drop broker messages or rate-limit/maintenance keys, and in prod
-use `rediss://` (TLS) + AUTH. The Helm chart bundles that instance by default (the
-cloudpirates `valkey` subchart, `valkey.enabled`): it wires the three URLs into
+use `rediss://` (TLS) + AUTH. The Helm chart can bundle that instance (the
+cloudpirates `valkey` subchart, `valkey.enabled`, off by default): it wires the three URLs into
 web/worker/beat from the subchart's Secret and refuses to render without
 `noeviction` and AUTH; it speaks plain `redis://` inside the cluster, so TLS or HA
 means disabling it for an external Valkey (`charts/advisoryhub/templates/_helpers.tpl`,

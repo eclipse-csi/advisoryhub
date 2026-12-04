@@ -53,7 +53,7 @@ What `prod.py` changes is detailed in
 | Variable | Default | Notes |
 |---|---|---|
 | `DATABASE_URL` | `postgres://advisoryhub:advisoryhub@localhost:5432/advisoryhub` | **Secret. Required.** Must be PostgreSQL — append-only triggers and JSONB are Postgres-specific. The Helm chart sets it itself when its dev/eval PostgreSQL is enabled (`postgres.enabled`). |
-| `CACHE_URL` | *(empty → in-process LocMem)* | **Required in prod.** Point at the shared Valkey, e.g. `redis://valkey:6379/2`. Backs rate-limiting and the maintenance-mode flag; LocMem is per-process and won't coordinate across replicas. The Helm chart sets it itself (with the two Celery URLs) when its bundled Valkey is enabled — the default. |
+| `CACHE_URL` | *(empty → in-process LocMem)* | **Required in prod.** Point at the shared Valkey, e.g. `redis://valkey:6379/2`. Backs rate-limiting and the maintenance-mode flag; LocMem is per-process and won't coordinate across replicas. The Helm chart sets it itself (with the two Celery URLs) when its bundled Valkey is enabled (`valkey.enabled`). |
 
 > **Require TLS to Postgres.** Append `?sslmode=verify-full` (with a pinned
 > server CA via `sslrootcert`) to `DATABASE_URL` so the app rejects an

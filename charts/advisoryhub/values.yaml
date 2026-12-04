@@ -5,10 +5,9 @@
 # from README.md.gotmpl — edit the template, never README.md).
 #
 # Backing services:
-#   - Valkey (broker/results/cache) is BUNDLED by default as the cloudpirates
-#     `valkey` subchart (see `valkey:` below); set valkey.enabled=false to use
-#     an external Valkey/Redis (maxmemory-policy noeviction) through the env
-#     Secret instead.
+#   - Valkey (broker/results/cache) is EXTERNAL by default (the three URLs in
+#     the env Secret, maxmemory-policy noeviction); valkey.enabled=true bundles
+#     the cloudpirates `valkey` subchart (see `valkey:` below).
 #   - PostgreSQL — the only stateful store — is EXTERNAL by default
 #     (DATABASE_URL in the env Secret); postgres.enabled=true bundles the
 #     cloudpirates `postgres` subchart for dev/eval (see `postgres:` below).
@@ -303,17 +302,17 @@ extraEnvFrom: []
 # migrations need neither the broker nor the cache, and at pre-install the
 # subchart's Secret does not exist yet.
 #
-# Set enabled: false to run against an external Valkey/Redis — managed, TLS
-# (rediss://) — and put the three URLs in the env Secret.
+# Off by default: production runs against an external Valkey/Redis — managed,
+# TLS (rediss://) — with the three URLs in the env Secret.
 valkey:
-  # -- Deploy the bundled Valkey ([cloudpirates `valkey` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)) and wire the broker, results and cache URLs into web, worker and beat. `false`: the three URLs come from the env Secret (external Valkey/Redis with `noeviction`). Refused while the env Secret still holds those URLs: a release upgraded from an external Valkey sets `false` to keep it.
-  enabled: true
+  # -- Deploy the bundled Valkey ([cloudpirates `valkey` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)) and wire the broker, results and cache URLs into web, worker and beat. `false` (the default): the three URLs come from the env Secret (external Valkey/Redis with `noeviction`). Refused while the env Secret still holds those URLs: remove them to switch a release to the bundled Valkey.
+  enabled: false
   # -- `standalone` only — the app speaks plain `redis://` to one endpoint; the chart refuses Sentinel, external replicas and TLS (use an external Valkey for those).
   architecture: standalone
   auth:
     # -- Required by this chart (refused when `false`).
     enabled: true
-    # -- Leave empty: the subchart generates a random 32-char alphanumeric password and keeps it across upgrades through `lookup` — NOT in a GitOps render, which regenerates it (use Vault there).
+    # -- Leave empty: the subchart generates a random 32-char alphanumeric password and keeps it across upgrades through `lookup` (helm CLI) — or take it from Vault (`vault.valkeyPassword`).
     password: ""
     # -- Secret holding the password (URL-safe characters only — it is embedded in `redis://` URLs). With `vault.valkeyPassword`, `<release>-valkey-credentials` (the chart tells you).
     existingSecret: ""
@@ -340,6 +339,9 @@ valkey:
   podSecurityContext:
     seccompProfile:
       type: RuntimeDefault
+  serviceAccount:
+    # -- Valkey's own ServiceAccount, whose token is not mounted (the subchart's `automountToken: false`) — otherwise it runs as the namespace's `default` one, token mounted. Valkey never talks to the Kubernetes API.
+    create: true
   metrics:
     # -- `redis_exporter` sidecar (port 9121). Requires `networkPolicy.enabled` (refused otherwise): its `/scrape?target=` endpoint authenticates to any target with the Valkey password, so only `networkPolicy.monitoringPeers` may reach it.
     enabled: false
@@ -584,6 +586,8 @@ vault:
     refreshAfter: 30s
   # -- Restart the consuming workloads when VSO writes a changed Secret (rotation without `kubectl rollout restart`).
   rolloutRestart: true
+  # -- Let VSO take over an existing `<fullname>-env`, `<fullname>-keys` or `<release>-valkey-credentials` Secret that Helm does not manage (its `destination.overwrite`): the env Secret left by `secrets.create` (a hook), or one you created yourself and used as `existingSecret`. VSO refuses them otherwise, and the pods keep the stale values. The adopted Secret is then owned by its VaultStaticSecret and deleted with it — back it up first. See [Secrets from Vault](#secrets-from-vault-vault).
+  adoptExistingSecrets: false
   # -- Source the bundled Valkey's password from Vault (`VALKEY_PASSWORD`) instead of the subchart's generated one — set `valkey.auth.existingSecret: <release>-valkey-credentials` alongside.
   valkeyPassword: true
   # -- Additional env-var names to copy from Vault into the env Secret (any setting of docs/operations/configuration.md). `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` and `CACHE_URL` are dropped while `valkey.enabled`.

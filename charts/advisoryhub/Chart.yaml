@@ -3,8 +3,8 @@ name: advisoryhub
 description: >-
   AdvisoryHub — security advisory authoring, review and publication for
   Eclipse Foundation projects. Deploys the web (gunicorn), Celery worker and
-  Celery beat processes from a single image, plus a bundled Valkey (broker,
-  results, cache) and, for dev/eval, an optional PostgreSQL, Keycloak (OIDC
+  Celery beat processes from a single image, plus an optional bundled Valkey
+  (broker, results, cache) and, for dev/eval, PostgreSQL, Keycloak (OIDC
   provider), Prometheus and Grafana — production points at an external
   PostgreSQL, identity provider and monitoring stack. Secrets can be synced
   from Vault through the Vault Secrets Operator.
@@ -33,8 +33,9 @@ annotations:
 dependencies:
   # Celery broker (/0), result backend (/1) and cache (/2) — the same
   # cloudpirates chart the eclipse-csi otterdog chart bundles. The workloads
-  # get their redis:// URLs from it (advisoryhub.valkeyEnv) whenever it is
-  # enabled; disable it to point the env Secret at an external Valkey/Redis.
+  # get their redis:// URLs from it (advisoryhub.valkeyEnv) when it is
+  # enabled (valkey.enabled, off by default: the env Secret then points at an
+  # external Valkey/Redis).
   - name: valkey
     version: 0.26.1
     repository: oci://registry-1.docker.io/cloudpirates

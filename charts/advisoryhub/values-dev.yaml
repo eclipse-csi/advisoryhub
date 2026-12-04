@@ -99,7 +99,10 @@ beat:
       cpu: 25m
       memory: 128Mi
 
-# Bundled PostgreSQL (dev/eval) next to the default bundled Valkey.
+# Bundled Valkey (broker, results, cache) and PostgreSQL (dev/eval).
+valkey:
+  enabled: true
+
 postgres:
   enabled: true
   persistence:

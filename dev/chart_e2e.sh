@@ -174,8 +174,10 @@ except urllib.error.HTTPError:
 " >/dev/null
   for _ in $(seq 90); do
     phase="$(kubectl -n "$ns" get pod "$name" -o jsonpath='{.status.phase}')"
-    case "$phase" in Succeeded|Failed) break ;; esac
-    sleep 1
+    case "$phase" in
+      Succeeded | Failed) break ;;
+      *) sleep 1 ;;
+    esac
   done
   kubectl -n "$ns" delete pod "$name" --wait=false >/dev/null
   echo "$phase"
@@ -210,6 +212,8 @@ step "fresh install with pre-install hook migrations (external PostgreSQL)"
 # server listens on the Unix socket only.
 pg_image="$(kubectl -n "$ns" get statefulset "$release-postgres" \
   -o jsonpath='{.spec.template.spec.containers[?(@.name=="postgres")].image}')"
+# A fresh random password per run (hex: URL-safe), never a literal in code.
+extdb_password="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 kubectl create namespace "$hook_ns"
 kubectl -n "$hook_ns" apply -f - <<EOF
 apiVersion: apps/v1
@@ -227,7 +231,7 @@ spec:
         - name: postgres
           image: $pg_image
           env:
-            - {name: POSTGRES_PASSWORD, value: e2e-only}
+            - {name: POSTGRES_PASSWORD, value: "$extdb_password"}
           ports:
             - containerPort: 5432
           readinessProbe:
@@ -248,7 +252,7 @@ kubectl -n "$hook_ns" rollout status deployment/extdb --timeout 3m
 helm install "$release" "$chart" -n "$hook_ns" -f "$values" \
   --set image.repository="${image%:*}" --set image.tag="${image##*:}" \
   --set postgres.enabled=false \
-  --set-string secrets.values.DATABASE_URL=postgres://postgres:e2e-only@extdb:5432/postgres \
+  --set-string "secrets.values.DATABASE_URL=postgres://postgres:$extdb_password@extdb:5432/postgres" \
   --wait --timeout 10m
 migrate_job_in hooks "$hook_ns" && ! migrate_job_in manifest "$hook_ns" \
   || { echo "the migrate Job was not a pre-install hook" >&2; exit 1; }

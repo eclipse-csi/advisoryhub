@@ -29,8 +29,8 @@ running() {
   args="$(ps -p "$(cat "$pidfile")" -o args= 2>/dev/null)" || return 1
   case "$args" in
     *kubectl*"--context $profile "*port-forward*svc/ingress-nginx-controller*) return 0 ;;
+    *) return 1 ;;
   esac
-  return 1
 }
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; }
 urls() {

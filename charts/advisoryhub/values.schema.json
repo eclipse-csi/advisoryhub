@@ -444,6 +444,7 @@
           }
         },
         "rolloutRestart": { "type": "boolean" },
+        "adoptExistingSecrets": { "type": "boolean" },
         "valkeyPassword": { "type": "boolean" },
         "extraEnvKeys": {
           "type": "array",

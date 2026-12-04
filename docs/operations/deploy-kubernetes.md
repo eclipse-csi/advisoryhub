@@ -4,10 +4,10 @@ The repository ships a production Helm chart at
 [`charts/advisoryhub/`](https://github.com/eclipse-csi/advisoryhub/tree/main/charts/advisoryhub). It deploys the three
 application processes — web (gunicorn), Celery worker, Celery beat — from the
 single published image, plus the migration hook, exposure, probes, and the
-optional observability wiring. **The backing service it deploys is Valkey**
-(Celery broker, results, cache — the cloudpirates `valkey` subchart, on by
-default, see §2.1); a bundled PostgreSQL, Keycloak (OIDC provider),
-Prometheus and Grafana exist for dev/eval only (§2.3, §2.4, §7).
+optional observability wiring. **It can deploy Valkey** (Celery broker,
+results, cache — the cloudpirates `valkey` subchart, off by default, see
+§2.1); a bundled PostgreSQL, Keycloak (OIDC provider), Prometheus and
+Grafana exist for dev/eval only (§2.3, §2.4, §7).
 In production PostgreSQL, the OIDC provider, SMTP and the publication Git
 repository are external prerequisites (see the
 [operations README §2](./README.md#2-prerequisites)), and secrets can be
@@ -28,9 +28,9 @@ You need, reachable **from inside the cluster**:
 
 - PostgreSQL (capture a `DATABASE_URL`) — unless you bundle one for
   dev/eval (`postgres.enabled`, §2.3);
-- only if you disable the bundled Valkey (`valkey.enabled: false`): a
-  Valkey/Redis with `--maxmemory-policy noeviction` (three logical DBs:
-  broker `/0`, results `/1`, cache `/2`);
+- a Valkey/Redis with `--maxmemory-policy noeviction` (three logical DBs:
+  broker `/0`, results `/1`, cache `/2`) — unless you bundle one
+  (`valkey.enabled`, §2.1);
 - an OIDC confidential client (id + secret, and the four OP endpoints);
 - an SMTP relay;
 - the publication repo's SSH deploy key (or an HTTPS token);
@@ -62,7 +62,7 @@ kubectl -n advisoryhub create secret generic advisoryhub-env \
   # optional extras: PUB_REPO_TOKEN, GITHUB_APP_WEBHOOK_SECRET,
   # ECLIPSE_API_CLIENT_ID/_SECRET, SENTRY_DSN, ALTCHA_HMAC_KEY,
   # PMI_API_TOKEN, SIMILARITY_LLM_API_KEY
-  # only with valkey.enabled=false (external Valkey/Redis):
+  # unless valkey.enabled (external Valkey/Redis, the default):
   #   CELERY_BROKER_URL='rediss://:…@valkey.example.org:6379/0'
   #   CELERY_RESULT_BACKEND='rediss://:…@valkey.example.org:6379/1'
   #   CACHE_URL='rediss://:…@valkey.example.org:6379/2'
@@ -89,7 +89,9 @@ while its `SIMILARITY_LLM_API_KEY` belongs in the env Secret, never in values.
 
 ### 2.1 Valkey: bundled or external
 
-By default the chart deploys Valkey from the
+By default the broker, results and cache URLs come from the env Secret
+(an external Valkey/Redis). With `valkey.enabled: true` the chart deploys
+Valkey from the
 [cloudpirates `valkey` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)
 (the subchart the eclipse-csi otterdog chart also bundles) and wires
 `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` / `CACHE_URL` into web, worker
@@ -106,13 +108,11 @@ The chart enforces what the app relies on and refuses to render otherwise:
 would silently drop broker messages), AUTH on, a single `standalone`
 instance, no Sentinel, no TLS. The bundled instance speaks plain `redis://`
 inside the cluster; turn on `networkPolicy.enabled` so only the release's
-pods can reach it. For TLS (`rediss://`) or HA, set `valkey.enabled: false`
+pods can reach it. For TLS (`rediss://`) or HA, keep `valkey.enabled: false`
 and put the three URLs of an external Valkey in the env Secret.
 
-Valkey is bundled **by default**, and its URLs take precedence over the env
-Secret's. Upgrading a release whose broker and cache came from the env Secret
-therefore needs `valkey.enabled: false` to keep them. The chart refuses to
-render while the env Secret still holds `CELERY_BROKER_URL`,
+The bundled Valkey's URLs take precedence over the env Secret's, so the
+chart refuses to render while the env Secret still holds `CELERY_BROKER_URL`,
 `CELERY_RESULT_BACKEND` or `CACHE_URL` with the bundled Valkey on: it
 checks `secrets.values` with `secrets.create`, and a `secrets.existingSecret`
 only where `lookup` works (helm CLI). With `vault.enabled`, the three keys
@@ -127,8 +127,12 @@ chart refuses `valkey.metrics.enabled` without `networkPolicy.enabled`: the
 exporter's `/scrape?target=` endpoint authenticates to any target with the
 Valkey password, so only `monitoringPeers` may reach it.
 
-In a GitOps render (no `lookup`), the subchart would generate a new password
-on every sync: take it from Vault instead (§2.2, `vault.valkeyPassword`).
+With Vault, the password can come from it instead (§2.2,
+`vault.valkeyPassword`): rotated there, the pods restart on it. Valkey runs
+under its own ServiceAccount, without a token (`valkey.serviceAccount.create`).
+
+The chart is installed and upgraded with the helm CLI: applying the output
+of `helm template` is not supported (chart README, *Upgrades & rollback*).
 
 ### 2.2 Secrets from Vault (Vault Secrets Operator)
 
@@ -179,7 +183,8 @@ vault:
   role: <instance>-<env>_<namespace>_role
   secretMount: csi
   secretPath: advisoryhub/prod
-valkey:
+valkey:                    # with the bundled Valkey only
+  enabled: true
   auth:
     existingSecret: advisoryhub-valkey-credentials   # <release>-valkey-credentials
 ```
@@ -195,6 +200,14 @@ Vault (`vault.rolloutRestart`). Leave `secrets.existingSecret` /
 `secrets.create` (and the `files.*` twins) unset — the chart refuses the
 mix. Check the sync with
 `kubectl get vaultstaticsecret -l app.kubernetes.io/instance=advisoryhub`.
+
+Moving an existing release to Vault: VSO refuses to overwrite a Secret it
+did not create and Helm does not manage — the `advisoryhub-env` Secret left
+by `secrets.create` (a hook), or an `advisoryhub-env` / `advisoryhub-keys`
+Secret you created as `existingSecret` — so the pods would keep the old
+values. Back it up, then delete it just before the upgrade, or set
+`vault.adoptExistingSecrets: true` to let VSO take it over (chart README,
+*Secrets from Vault*).
 
 ### 2.3 PostgreSQL: external or bundled (dev/eval)
 
@@ -269,8 +282,10 @@ pubRepo:
 ```
 
 ```sh
-# From a checkout, vendor the subcharts (Valkey, PostgreSQL) first — the published
-# OCI chart already contains it.
+# From a checkout, vendor the subcharts first — the published OCI chart
+# already contains them. `helm dependency build` needs the HTTP repositories
+# (Prometheus, Grafana) registered: dev/helm_repos.sh adds them.
+bash dev/helm_repos.sh
 helm dependency build charts/advisoryhub
 helm install advisoryhub charts/advisoryhub -n advisoryhub -f values-okd.yaml
 ```

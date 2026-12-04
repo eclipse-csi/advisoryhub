@@ -34,6 +34,9 @@ secrets:
   values:
     DJANGO_SECRET_KEY: e2e-only-not-a-real-secret
 
+valkey:
+  enabled: true
+
 postgres:
   enabled: true
   persistence:

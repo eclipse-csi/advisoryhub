@@ -67,7 +67,7 @@ The full architecture, pipelines, and rationale are in
   [deploy-kubernetes.md §2.3](./deploy-kubernetes.md#23-postgresql-external-or-bundled-deveval)).
 - **Valkey or Redis**, run with `--maxmemory-policy noeviction` so an eviction can
   never silently drop a broker message or a rate-limit/maintenance key. The Helm
-  chart bundles one (configured that way) unless `valkey.enabled: false` — see
+  chart can bundle one (configured that way, `valkey.enabled`) — see
   [deploy-kubernetes.md §2.1](./deploy-kubernetes.md#21-valkey-bundled-or-external).
 - **An OIDC identity provider** (Kanidm, Keycloak, Okta, Entra, …) where you can
   register a confidential client and model the admin and per-project security-team

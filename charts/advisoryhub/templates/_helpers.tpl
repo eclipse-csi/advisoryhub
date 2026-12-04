@@ -352,8 +352,9 @@ bundled PostgreSQL (postgres.enabled) or the env Secret written by the Vault
 Secrets Operator (vault.enabled). As a hook, the Job would wait for them while
 Helm waits for the hook before creating them: a deadlock. Always so on install
 with either enabled; on upgrade only when the dependency is not there yet (it
-was just enabled), seen through `lookup` — empty under `helm template` and
-GitOps tools, which render every revision as an install anyway.
+was just enabled), seen through `lookup`. `helm template` renders every
+revision as an install: applying its output is not supported (chart README,
+Upgrades & rollback — a plain Job's pod template is immutable).
 */}}
 {{- define "advisoryhub.migrate.withRelease" -}}
 {{- $with := false -}}
@@ -491,8 +492,8 @@ silently: tasks queued on the old broker stranded, an empty cache, the
 maintenance flag lost. Refuse instead, judging the env Secret the pods will
 get: with secrets.create, secrets.values (the live Secret is a hook rewritten
 only after this render); with secrets.existingSecret, the key NAMES of the
-live Secret where `lookup` works (helm CLI; empty under `helm template` and
-GitOps tools). With vault.enabled the three keys are never copied from Vault
+live Secret through `lookup` (helm CLI; empty under `helm template`, which
+is not supported for deploying). With vault.enabled the three keys are never copied from Vault
 (advisoryhub.vault.envKeys), so there is nothing to check. */ -}}
 {{- $envKeys := list -}}
 {{- $source := "" -}}
@@ -507,7 +508,7 @@ GitOps tools). With vault.enabled the three keys are never copied from Vault
 {{- end -}}
 {{- range $k := include "advisoryhub.valkey.urlKeys" $ | fromJsonArray -}}
 {{- if has $k $envKeys -}}
-{{- fail (printf "valkey.enabled (the default) would override %s from %s with the bundled Valkey's: set valkey.enabled=false to keep your own Valkey/Redis, or remove CELERY_BROKER_URL, CELERY_RESULT_BACKEND and CACHE_URL from %s to switch to the bundled one" $k $source $source) -}}
+{{- fail (printf "valkey.enabled would override %s from %s with the bundled Valkey's: set valkey.enabled=false to keep your own Valkey/Redis, or remove CELERY_BROKER_URL, CELERY_RESULT_BACKEND and CACHE_URL from %s to switch to the bundled one" $k $source $source) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -67,6 +67,7 @@ networkPolicy:
           protocol: TCP
 
 valkey:
+  enabled: true
   # `helm template` has no cluster to auto-detect OpenShift from.
   targetPlatform: openshift
   metrics:

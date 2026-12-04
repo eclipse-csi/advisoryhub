@@ -21,6 +21,7 @@ on:
     paths:
       - charts/**
       - dev/chart_e2e.sh
+      - dev/helm_repos.sh
       - Dockerfile
       - .dockerignore
       - docker/**

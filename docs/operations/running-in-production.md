@@ -182,9 +182,11 @@ protects stolen media. Harden the database access path
 - [ ] **Network reachability is the primary control.** Put Postgres on a private
       network reachable only from the web/worker/beat pods (no public IP); stolen
       credentials are inert if port 5432 is unreachable. The chart's
-      `NetworkPolicy` is opt-in (`networkPolicy.enabled`) and ingress-only —
-      egress, including to the database, stays open — so pin egress to the DB
-      endpoint at the platform layer (security group / private subnet / firewall).
+      `NetworkPolicy` is opt-in (`networkPolicy.enabled`) and leaves egress —
+      including to the database — open unless `networkPolicy.egress` lists the
+      allowed destinations ([deploy-kubernetes.md §7](./deploy-kubernetes.md#7-monitoring));
+      pin egress to the DB endpoint there and/or at the platform layer
+      (security group / private subnet / firewall).
 - [ ] **Prefer short-lived / IAM credentials over a static password.** Where the
       platform offers it (cloud IAM database auth, or a secrets manager issuing
       dynamic expiring credentials), use it so there is no long-lived

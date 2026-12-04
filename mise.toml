@@ -30,6 +30,10 @@ prek = "0.4.8" # fast Rust pre-commit (aqua:j178/prek); `mise run setup` wires g
 helm = "4.2.2"        # aqua:helm/helm
 # renovate: datasource=github-releases depName=yannh/kubeconform extractVersion=^v(?<version>.+)$
 kubeconform = "0.8.0" # aqua:yannh/kubeconform
+# renovate: datasource=github-releases depName=kubernetes-sigs/kind extractVersion=^v(?<version>.+)$
+kind = "0.33.0"       # aqua:kubernetes-sigs/kind — throwaway cluster of the chart install test (chart-e2e)
+# renovate: datasource=github-releases depName=norwoodj/helm-docs extractVersion=^v(?<version>.+)$
+helm-docs = "1.15.0"  # aqua:norwoodj/helm-docs — chart README (`mise run helm-docs`)
 # Release toolchain (docs/contributing/releasing.md) — bootstrap binaries, same rationale.
 # renovate: datasource=github-releases depName=orhun/git-cliff extractVersion=^v(?<version>.+)$
 git-cliff = "2.13.1" # aqua:orhun/git-cliff — release notes from conventional commits
@@ -124,24 +128,105 @@ description = "Security-audit the GitHub Actions workflows (mirrors CI's workflo
 run = "uv run zizmor --offline .github/workflows"
 
 # ---- Helm chart (charts/advisoryhub) ---------------------------------------
+[tasks.helm-deps]
+description = "Vendor the chart's subcharts (bundled Valkey, PostgreSQL, Keycloak, Prometheus, Grafana) into charts/advisoryhub/charts/ from Chart.lock, registering the HTTP repositories first (dev/helm_repos.sh) — skipped when already present at the locked version"
+# lint/template fail outright without them. Skipping when present keeps the
+# offline `helm-validate -- -i` usable after a first fetch; `helm dependency
+# build` itself fails when Chart.lock is out of sync with Chart.yaml (refresh
+# it with `helm dependency update charts/advisoryhub`).
+run = '''
+if helm dependency list charts/advisoryhub | awk -F'\t' 'NR > 1 && NF > 1 && $4 !~ /^ok/ { m = 1 } END { exit !m }'; then
+  bash dev/helm_repos.sh charts/advisoryhub
+  helm dependency build charts/advisoryhub
+else
+  echo "chart dependencies already vendored in charts/advisoryhub/charts/"
+fi
+'''
+
 [tasks.helm-lint]
 description = "helm lint the chart against the default + every ci/ values fixture"
+depends = ["helm-deps"]
 run = [
   "helm lint charts/advisoryhub",
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/minimal-values.yaml",
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/okd-values.yaml",
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/vanilla-values.yaml",
+  "helm lint charts/advisoryhub -f charts/advisoryhub/ci/install-values.yaml",
+  # values-dev.yaml enables the bundled Keycloak: its realm comes with --set-file.
+  "helm lint charts/advisoryhub -f charts/advisoryhub/values-dev.yaml --set-file keycloak.realm.configFile=dev/keycloak/realm.json",
 ]
 
 [tasks.helm-template]
 description = "Render the chart (okd fixture) to stdout. Args pass through: `mise run helm-template -- -f my-values.yaml`"
+depends = ["helm-deps"]
 run = "helm template advisoryhub charts/advisoryhub -f charts/advisoryhub/ci/okd-values.yaml"
 
 [tasks.helm-validate]
 description = "helm template | kubeconform for every ci/ fixture (CRD schemas from the datreeio catalog; `mise run helm-validate -- -i` skips them offline)"
+depends = ["helm-deps"]
 # Wrapped in a script: kubeconform's '{{.Group}}' schema-location placeholders
 # would otherwise be eaten by mise's own template engine.
 run = "bash dev/validate_chart.sh"
+
+[tasks.chart-e2e]
+description = "Install test of the chart on a throwaway kind cluster: build + load the image, helm install (ci/install-values.yaml), helm test, /readyz and /metrics-by-pod-IP checks, helm upgrade (dev/chart_e2e.sh; E2E_KEEP=1 keeps the cluster)"
+depends = ["helm-deps"]
+run = "bash dev/chart_e2e.sh"
+
+[tasks.helm-docs]
+description = "Regenerate charts/*/README.md from README.md.gotmpl + the values.yaml `# --` comments (helm-docs; same invocation as eclipse-csi/helm-charts)"
+# --chart-to-generate per chart: helm-docs otherwise walks every chart under
+# the cwd and writes a default README into each one lacking a template.
+run = '''
+for chart in charts/*/; do
+  [ -f "${chart}README.md.gotmpl" ] || continue
+  echo "==> ${chart}README.md"
+  helm-docs --chart-to-generate "${chart%/}" --sort-values-order=file
+done
+'''
+
+[tasks.helm-docs-check]
+description = "Fail when a chart README.md differs from what helm-docs renders (CI gate) — fix with `mise run helm-docs` and commit"
+depends = ["helm-docs"]
+run = '''
+readmes=$(for chart in charts/*/; do [ -f "${chart}README.md.gotmpl" ] && printf '%sREADME.md ' "$chart"; done)
+git diff --exit-code -- $readmes || { echo "error: chart README out of date — run 'mise run helm-docs' and commit the result" >&2; exit 1; }
+'''
+
+[tasks.minikube-deploy]
+description = "Local minikube deployment: build the image, load it into minikube, helm upgrade --install with charts/advisoryhub/values-dev.yaml and the dev Keycloak realm (docs/operations/deploy-kubernetes.md §9)"
+depends = ["helm-deps"]
+# Every helm/kubectl call names the minikube context explicitly — never the
+# current one, which may point at a real cluster. MINIKUBE_PROFILE (default
+# `minikube`, minikube's own variable) selects the profile = context name.
+# The bundled Keycloak's realm (demo users) is never a chart value: passed with
+# --set-file on every upgrade, with a checksum/realm annotation that re-rolls
+# Keycloak (ephemeral database, realm re-imported) when realm.json changes.
+# The final rollout restart picks up a rebuilt advisoryhub:dev (same tag, no
+# spec change); once web is rolled out, dev/minikube_forward.sh makes sure the
+# background port-forward to https://*.localhost:9443 is running.
+run = '''
+profile="${MINIKUBE_PROFILE:-minikube}"
+minikube -p "$profile" status >/dev/null 2>&1 || { echo "minikube profile '$profile' is not running — start it: minikube start -p $profile" >&2; exit 1; }
+docker build -t advisoryhub:dev .
+minikube -p "$profile" image load advisoryhub:dev
+helm upgrade --install advisoryhub charts/advisoryhub --kube-context "$profile" -n advisoryhub --create-namespace \
+  -f charts/advisoryhub/values-dev.yaml \
+  --set-file keycloak.realm.configFile=dev/keycloak/realm.json \
+  --set-string keycloak.podAnnotations.checksum/realm="$(git hash-object dev/keycloak/realm.json)"
+kubectl --context "$profile" -n advisoryhub rollout restart deployment -l app.kubernetes.io/instance=advisoryhub
+kubectl --context "$profile" -n advisoryhub rollout status deployment/advisoryhub-web --timeout=300s
+echo
+bash dev/minikube_forward.sh start
+'''
+
+[tasks.minikube-forward]
+description = "Make sure the background port-forward of minikube's ingress-nginx to https://*.localhost:9443 is running (minikube-deploy does it too) — how the browser reaches the minikube deployment"
+run = "bash dev/minikube_forward.sh start"
+
+[tasks.minikube-forward-stop]
+description = "Stop the background minikube port-forward started by minikube-deploy / minikube-forward"
+run = "bash dev/minikube_forward.sh stop"
 
 [tasks.verify-chart-assets]
 description = "Chart copies of the observability assets match their dev/observability/ sources"

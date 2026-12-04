@@ -1,13 +1,15 @@
 {{ .Chart.Name }} {{ .Chart.AppVersion }} deployed as release {{ .Release.Name }}.
 
 {{- $host := include "advisoryhub.primaryHost" . }}
+{{- /* django.baseUrl is the URL users actually reach (e.g. a non-443 port in front of the exposure). */}}
+{{- $base := trimSuffix "/" .Values.django.baseUrl }}
 
 {{- if and .Values.route.enabled .Values.route.host }}
 
-URL: https://{{ .Values.route.host }}/  (OpenShift Route, {{ .Values.route.tls.termination }} TLS)
+URL: {{ default (printf "https://%s" .Values.route.host) $base }}/  (OpenShift Route, {{ .Values.route.tls.termination }} TLS)
 {{- else if and .Values.ingress.enabled .Values.ingress.hosts }}
 
-URL: https://{{ (first .Values.ingress.hosts).host }}/  (Ingress)
+URL: {{ default (printf "https://%s" (first .Values.ingress.hosts).host) $base }}/  (Ingress)
 {{- else }}
 
 No Route or Ingress is enabled — reach the app with a port-forward:
@@ -23,8 +25,9 @@ DJANGO_ALLOWED_HOSTS and the app falls back to '*'. Set django.allowedHosts
 
 WARNING: no environment Secret is configured (secrets.existingSecret is empty
 and secrets.create is false). The app is running on insecure defaults —
-DJANGO_SECRET_KEY, DATABASE_URL, CELERY_BROKER_URL, CACHE_URL and the OIDC
-client credentials all need real values. Create a Secret and set
+DJANGO_SECRET_KEY, DATABASE_URL{{ if not .Values.valkey.enabled }},
+CELERY_BROKER_URL, CACHE_URL{{ end }}{{ if not .Values.keycloak.enabled }} and the OIDC client credentials{{ end }} all
+need real values. Create a Secret and set
 secrets.existingSecret (see the chart README for the expected keys).
 {{- end }}
 
@@ -34,11 +37,74 @@ NOTE: secrets.create renders secret material from your values file into the
 cluster — fine for dev/eval, use secrets.existingSecret in production.
 {{- end }}
 
+{{- if .Values.valkey.enabled }}
+
+Bundled Valkey (broker, results, cache): {{ include "advisoryhub.valkey.host" . }}:{{ include "advisoryhub.valkey.port" . }}
+— web/worker/beat get its redis:// URLs; its password lives in Secret
+{{ include "advisoryhub.valkey.secretName" . }} (key {{ include "advisoryhub.valkey.passwordKey" . }}).
+{{- end }}
+
+{{- if .Values.postgres.enabled }}
+
+Bundled PostgreSQL (DEV/EVAL — production uses an external, backed-up
+PostgreSQL): {{ include "advisoryhub.postgres.host" . }}:{{ include "advisoryhub.postgres.port" . }}
+— the app connects as the non-superuser role from Secret
+{{ include "advisoryhub.postgres.userSecretName" . }}.
+{{- end }}
+
+{{- if .Values.keycloak.enabled }}
+{{- $kc := include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "keycloak") }}
+
+Bundled Keycloak (DEV/EVAL OIDC provider — production uses an external
+identity provider): {{ tpl (toString .Values.keycloak.keycloak.hostname) . }}, realm {{ .Values.oidc.keycloakRealm }},
+re-imported at every start (keep passing keycloak.realm.configFile on every
+upgrade). The OIDC endpoints are derived from it and the client secret is
+generated into Secret {{ include "advisoryhub.keycloak.clientSecretName" . }}. Admin console:
+{{ tpl (toString .Values.keycloak.keycloak.hostname) . | trimSuffix "/" }}/admin/ — user {{ .Values.keycloak.keycloak.adminUser }}, password:
+
+  kubectl -n {{ .Release.Namespace }} get secret {{ $kc }} -o jsonpath='{.data.admin-password}' | base64 -d
+{{- end }}
+
+{{- if .Values.prometheus.enabled }}
+
+Bundled Prometheus (DEV/EVAL — production scrapes with the cluster's own
+monitoring): {{ include "advisoryhub.prometheus.url" . }} — jobs advisoryhub-web
+and advisoryhub-worker, the files/ alert rules in /alerts. Locally:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "advisoryhub.prometheus.serverFullname" . }} 9090:{{ .Values.prometheus.server.service.servicePort | default 80 }}
+{{- end }}
+
+{{- if .Values.grafana.enabled }}
+{{- $g := include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "grafana") }}
+
+Bundled Grafana (DEV/EVAL) with the AdvisoryHub dashboards{{ if .Values.prometheus.enabled }} on the bundled
+Prometheus{{ else }} — no bundled Prometheus: declare the datasource (uid
+{{ default "advisoryhub-prometheus" .Values.metrics.grafanaDashboards.datasourceUid }}) in grafana.datasources{{ end }}. Admin user {{ .Values.grafana.adminUser | default "admin" }}, password:
+
+  kubectl -n {{ .Release.Namespace }} get secret {{ $g }} -o jsonpath='{.data.admin-password}' | base64 -d
+{{- end }}
+
+{{- if .Values.vault.enabled }}
+
+Secrets are synced from Vault ({{ .Values.vault.secretMount }}/{{ .Values.vault.secretPath }}) by the Vault Secrets
+Operator. Check the sync with:
+
+  kubectl -n {{ .Release.Namespace }} get vaultauth,vaultstaticsecret -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} describe vaultstaticsecret {{ include "advisoryhub.fullname" . }}-env
+{{- end }}
+
 {{- if .Values.migrate.enabled }}
+{{- if include "advisoryhub.migrate.withRelease" . }}
 
-Migrations ran as a pre-install/pre-upgrade hook Job. Inspect the last run:
+Migrations ran as a Job created with the release (the app pods waited for
+it); the Job is kept until the next upgrade. Its logs:
+{{- else }}
 
-  kubectl -n {{ .Release.Namespace }} logs job/{{ include "advisoryhub.fullname" . }}-migrate
+Migrations run as a {{ ternary "pre-install" "pre-upgrade" .Release.IsInstall }} hook Job, deleted with its logs once it
+succeeds. A failed one is kept until the next attempt replaces it; its logs:
+{{- end }}
+
+  kubectl -n {{ .Release.Namespace }} logs job/{{ include "advisoryhub.migrate.jobName" . }}
 {{- end }}
 
 Verify health:
@@ -48,7 +114,7 @@ Verify health:
   curl -H 'Host: {{ $host }}' http://<pod-ip>:8000/readyz
 {{- end }}
 
-Next steps (first install): register the OIDC redirect URI
-{{- if $host }} (https://{{ $host }}/oidc/callback/){{ end }} with your
-provider, and see docs/operations/deploy-kubernetes.md for the full
+Next steps (first install): {{ if .Values.keycloak.enabled }}make sure the realm's client allows the redirect URI{{ else }}register the OIDC redirect URI{{ end }}
+{{- if $host }} (https://{{ $host }}/oidc/callback/){{ end }}{{ if not .Values.keycloak.enabled }} with your
+provider{{ end }}, and see docs/operations/deploy-kubernetes.md for the full
 walkthrough.

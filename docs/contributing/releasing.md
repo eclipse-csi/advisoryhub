@@ -56,8 +56,10 @@ The tag triggers three release workflows in parallel:
    and cosign-signs it.
 2. **Release** gates the versions, renders the notes, **waits for the image**
    (polls ghcr.io up to ~20 min — a failed image build fails the release run,
-   so a GitHub release never exists without its image), pushes + signs the
-   chart, and creates the GitHub release.
+   so a GitHub release never exists without its image), packages the chart
+   with its subcharts vendored from `Chart.lock` (`helm dependency build` —
+   a lock out of sync with `Chart.yaml` fails the run), pushes + signs it,
+   and creates the GitHub release.
 3. **Docs** gates the versions, builds the site strictly, mike-deploys
    `X.Y.Z` + the `latest` alias to the `gh-pages` branch (each release's
    docs live in their own directory, so earlier versions are never

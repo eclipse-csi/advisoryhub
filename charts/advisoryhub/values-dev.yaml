@@ -59,6 +59,10 @@ django:
 # chart (OIDC_RP_CLIENT_SECRET on the web pods).
 oidc:
   clientId: advisoryhub
+  # Step-up works with the bundled Keycloak (prompt=login, auth_time); off for
+  # convenience only.
+  stepUp:
+    required: false
 
 email:
   backend: django.core.mail.backends.console.EmailBackend
@@ -69,8 +73,6 @@ secrets:
     DJANGO_SECRET_KEY: dev-only-not-a-real-secret
 
 extraEnv:
-  - name: STEP_UP_REQUIRED
-    value: "False"
   - name: LOG_FORMAT
     value: plain
 

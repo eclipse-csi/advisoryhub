@@ -140,7 +140,10 @@ Every non-secret environment variable, as a YAML map of string values.
 Single source of truth: configmap.yaml renders it into data; job-migrate.yaml
 inlines it (pre-install hooks run before the release ConfigMap exists).
 Keys whose value would be empty are omitted so config/settings/base.py
-defaults apply.
+defaults apply. Integers go through int64: Helm reads a number from a values
+file as a float64, which quote prints in scientific notation from 1e6 on (a
+GitHub App id 1234567 became "1.234567e+06"), and django-environ's int cast
+rejects that at settings load, crash-looping every pod.
 */}}
 {{- define "advisoryhub.envMap" -}}
 {{- $hosts := include "advisoryhub.hosts" . | splitList "\n" | compact -}}
@@ -152,7 +155,7 @@ DJANGO_TIME_ZONE: {{ .Values.django.timeZone | quote }}
 DJANGO_ALLOWED_HOSTS: {{ join "," $hosts | quote }}
 {{- end }}
 USE_X_FORWARDED_PROTO: {{ ternary "True" "False" .Values.django.useXForwardedProto | quote }}
-TRUSTED_PROXY_COUNT: {{ .Values.django.trustedProxyCount | quote }}
+TRUSTED_PROXY_COUNT: {{ .Values.django.trustedProxyCount | int64 | quote }}
 {{- $origins := .Values.django.csrfTrustedOrigins -}}
 {{- if not $origins }}
 {{- $origins = list }}
@@ -170,15 +173,24 @@ CSRF_TRUSTED_ORIGINS: {{ join "," $origins | quote }}
 {{- if $baseUrl }}
 ADVISORYHUB_BASE_URL: {{ $baseUrl | quote }}
 {{- end }}
+{{- /* Unlike the rest of the map, "" is rendered here: it removes the footer
+links. Only an unset (null) value falls back to the app's default. */}}
+{{- if not (kindIs "invalid" .Values.django.repoUrl) }}
+ADVISORYHUB_REPO_URL: {{ .Values.django.repoUrl | quote }}
+{{- end }}
+{{- if not (kindIs "invalid" .Values.django.discussionsUrl) }}
+ADVISORYHUB_DISCUSSIONS_URL: {{ .Values.django.discussionsUrl | quote }}
+{{- end }}
 LOG_FORMAT: "json"
 LOG_LEVEL: {{ .Values.django.logLevel | quote }}
 EMAIL_BACKEND: {{ .Values.email.backend | quote }}
 DEFAULT_FROM_EMAIL: {{ .Values.email.defaultFrom | quote }}
 {{- if .Values.email.host }}
 EMAIL_HOST: {{ .Values.email.host | quote }}
-EMAIL_PORT: {{ .Values.email.port | quote }}
+EMAIL_PORT: {{ .Values.email.port | int64 | quote }}
 EMAIL_USE_TLS: {{ ternary "True" "False" .Values.email.useTls | quote }}
 EMAIL_USE_SSL: {{ ternary "True" "False" .Values.email.useSsl | quote }}
+EMAIL_TIMEOUT: {{ .Values.email.timeout | int64 | quote }}
 {{- end }}
 {{- with .Values.oidc }}
 {{- if .clientId }}
@@ -202,7 +214,16 @@ OIDC_OP_LOGOUT_ENDPOINT: {{ . | quote }}
 OIDC_RP_SIGN_ALGO: {{ .signAlgo | quote }}
 OIDC_GROUP_CLAIM: {{ .groupClaim | quote }}
 OIDC_ADMIN_GROUP: {{ .adminGroup | quote }}
+OIDC_REQUIRE_EMAIL_VERIFIED: {{ ternary "True" "False" .requireEmailVerified | quote }}
 OIDC_TRUST_EMAIL: {{ ternary "True" "False" .trustEmail | quote }}
+OIDC_USE_PKCE: {{ ternary "True" "False" .usePkce | quote }}
+OIDC_VERIFY_SSL: {{ ternary "True" "False" .verifySsl | quote }}
+STEP_UP_REQUIRED: {{ ternary "True" "False" .stepUp.required | quote }}
+STEP_UP_MAX_AGE_SECONDS: {{ .stepUp.maxAgeSeconds | int64 | quote }}
+{{- end }}
+CSP_REPORT_ONLY: {{ ternary "True" "False" .Values.csp.reportOnly | quote }}
+{{- with .Values.csp.reportUri }}
+CSP_REPORT_URI: {{ . | quote }}
 {{- end }}
 READYZ_INCLUDE_BROKER: {{ ternary "True" "False" .Values.readyz.includeBroker | quote }}
 READYZ_INCLUDE_PUB_REPO: {{ ternary "True" "False" .Values.readyz.includePubRepo | quote }}
@@ -227,17 +248,20 @@ PUB_REPO_SSH_KEY_PATH: {{ printf "%s/pub-repo-ssh-key" .Values.secrets.files.mou
 {{- end }}
 GHSA_FEATURE_ENABLED: {{ ternary "True" "False" .Values.ghsa.enabled | quote }}
 {{- if .Values.ghsa.enabled }}
-GITHUB_APP_ID: {{ .Values.ghsa.appId | quote }}
+GITHUB_APP_ID: {{ .Values.ghsa.appId | int64 | quote }}
 GITHUB_APP_API_BASE_URL: {{ .Values.ghsa.apiBaseUrl | quote }}
+GHSA_AUTO_PUBLISH_ENABLED: {{ ternary "True" "False" .Values.ghsa.autoPublish | quote }}
+GHSA_SYNC_INTERVAL_HOURS: {{ .Values.ghsa.syncIntervalHours | int64 | quote }}
+GHSA_DISCOVERY_INTERVAL_HOURS: {{ .Values.ghsa.discoveryIntervalHours | int64 | quote }}
 {{- if $filesSecret }}
 GITHUB_APP_PRIVATE_KEY_PATH: {{ printf "%s/github-app-private-key" .Values.secrets.files.mountPath | quote }}
 {{- end }}
 {{- end }}
 PMI_API_BASE_URL: {{ .Values.pmi.apiBaseUrl | quote }}
-PMI_SYNC_INTERVAL_HOURS: {{ .Values.pmi.syncIntervalHours | quote }}
+PMI_SYNC_INTERVAL_HOURS: {{ .Values.pmi.syncIntervalHours | int64 | quote }}
 PMI_ROSTER_SYNC_ENABLED: {{ ternary "True" "False" .Values.rosterSync.enabled | quote }}
 {{- if .Values.rosterSync.enabled }}
-PMI_ROSTER_SYNC_INTERVAL_HOURS: {{ .Values.rosterSync.intervalHours | quote }}
+PMI_ROSTER_SYNC_INTERVAL_HOURS: {{ .Values.rosterSync.intervalHours | int64 | quote }}
 ECLIPSE_API_BASE_URL: {{ .Values.rosterSync.eclipseApiBaseUrl | quote }}
 ECLIPSE_API_TOKEN_URL: {{ .Values.rosterSync.tokenUrl | quote }}
 {{- if .Values.rosterSync.scope }}
@@ -251,15 +275,25 @@ SIMILARITY_LLM_MODEL: {{ .Values.similarity.model | quote }}
 {{- if .Values.similarity.baseUrl }}
 SIMILARITY_LLM_BASE_URL: {{ .Values.similarity.baseUrl | quote }}
 {{- end }}
-SIMILARITY_LLM_TIMEOUT: {{ .Values.similarity.timeout | quote }}
-SIMILARITY_CANDIDATE_LIMIT: {{ .Values.similarity.candidateLimit | quote }}
-SIMILARITY_MIN_CONFIDENCE: {{ .Values.similarity.minConfidence | quote }}
+SIMILARITY_LLM_TIMEOUT: {{ .Values.similarity.timeout | int64 | quote }}
+SIMILARITY_CANDIDATE_LIMIT: {{ .Values.similarity.candidateLimit | int64 | quote }}
+SIMILARITY_MIN_CONFIDENCE: {{ .Values.similarity.minConfidence | int64 | quote }}
+{{- end }}
+{{- /* The reapers run whether or not their feature is enabled. */}}
+{{- with .Values.reaper }}
+PUB_TASK_STALE_RUNNING_AFTER_SECONDS: {{ .publication.runningAfterSeconds | int64 | quote }}
+PUB_TASK_STALE_QUEUED_AFTER_SECONDS: {{ .publication.queuedAfterSeconds | int64 | quote }}
+GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS: {{ .ghsaCvePush.runningAfterSeconds | int64 | quote }}
+GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS: {{ .ghsaCvePush.queuedAfterSeconds | int64 | quote }}
+SIMILARITY_CHECK_STALE_RUNNING_AFTER_SECONDS: {{ .similarityCheck.runningAfterSeconds | int64 | quote }}
+SIMILARITY_CHECK_STALE_QUEUED_AFTER_SECONDS: {{ .similarityCheck.queuedAfterSeconds | int64 | quote }}
 {{- end }}
 INTAKE_DISABLED: {{ ternary "True" "False" .Values.intake.disabled | quote }}
-INTAKE_REPORT_RETENTION_DAYS: {{ .Values.intake.retentionDays | quote }}
+INTAKE_REPORT_RETENTION_DAYS: {{ .Values.intake.retentionDays | int64 | quote }}
+RATELIMIT_ENABLE: {{ ternary "True" "False" .Values.ratelimit.enabled | quote }}
 RATELIMIT_INTAKE_ANON: {{ .Values.intake.ratelimitAnon | quote }}
 RATELIMIT_INTAKE_USER: {{ .Values.intake.ratelimitUser | quote }}
-AUDIT_ACCESS_LOG_RETENTION_DAYS: {{ .Values.audit.accessLogRetentionDays | quote }}
+AUDIT_ACCESS_LOG_RETENTION_DAYS: {{ .Values.audit.accessLogRetentionDays | int64 | quote }}
 AUDIT_ACCESS_LOG_RETENTION_ENABLED: {{ ternary "True" "False" .Values.audit.accessLogRetentionEnabled | quote }}
 {{- if .Values.sentry.environment }}
 SENTRY_ENVIRONMENT: {{ .Values.sentry.environment | quote }}

@@ -945,7 +945,8 @@ hard-killed mid-push (`run_cve_push` has no `acks_late` → no
 redelivery) leaves the task `running` forever and the advisory's
 CVE-push badge stuck at "Pending". Thresholds:
 `GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS` (default 1800 s — a push
-is one GitHub API call bounded by the client's 10 s/30 s timeouts)
+is one GitHub API call of at most 3 attempts bounded by the client's
+10 s/30 s timeouts, about 165 s at worst short of a long `Retry-After`)
 from `started_at`, `GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS`
 (default 7200 s) from `created_at`. The advisory-badge flip is
 guarded against newer push tasks (§5.4). DB-only — no GitHub egress —

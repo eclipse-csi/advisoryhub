@@ -79,9 +79,12 @@ kubectl -n advisoryhub create secret docker-registry ghcr-pull \
   --docker-server=ghcr.io --docker-username=<user> --docker-password=<PAT>
 ```
 
-Any env var from [configuration.md](./configuration.md) can be added to the
-env Secret — Secret keys override nothing in the chart's ConfigMap (they are
-disjoint by design), and per-pod `extraEnv` values win over both.
+Any secret env var from [configuration.md](./configuration.md) goes in the
+env Secret; a non-secret setting with a chart value belongs in values, and the
+few without one (listed in the chart README) in `extraEnv`. A key set both in
+the Secret and by the chart takes the Secret's value in the web, worker and
+beat pods, but the chart's in the migrate Job, whose inlined env wins over its
+`envFrom`; per-pod `extraEnv` values win over both.
 
 Optional features follow the same split: e.g. LLM duplicate detection is
 toggled by the chart's `similarity.*` values block (`enabled` / `provider` /
@@ -384,7 +387,8 @@ curl -fsS https://advisoryhub.apps.<cluster-domain>/healthz
 ```
 
 The migration logs are in
-`kubectl -n advisoryhub logs -l app.kubernetes.io/instance=advisoryhub,app.kubernetes.io/component=migrate`
+`kubectl -n advisoryhub logs --tail=100 -l app.kubernetes.io/instance=advisoryhub,app.kubernetes.io/component=migrate`
+(`--tail`, as with a selector `kubectl logs` shows only the last 10 lines)
 while the Job exists: Helm deletes the hook Job (`advisoryhub-migrate`), with
 its logs, once it succeeds, and keeps a failed one until the next attempt;
 the Job created with the release (bundled PostgreSQL or Vault,
@@ -568,11 +572,11 @@ as in production.
   and JWKS endpoints on the in-cluster Service
   (`http://advisoryhub-keycloak.advisoryhub.svc:8080`); Keycloak resolves
   its backchannel URLs dynamically, so the tokens keep the frontend issuer.
-  The chart derives all five endpoints (`values-dev.yaml` sets only
-  `oidc.clientId` and `keycloak.keycloak.hostname`).
+  The chart derives all five endpoints (`values-dev.yaml` sets no endpoint:
+  `oidc.clientId` and `keycloak.keycloak.hostname` describe the provider).
   RP-initiated logout and step-up (`prompt=login`, `auth_time`) work as
   with a production OP; `values-dev.yaml` still turns step-up off for
-  convenience (`STEP_UP_REQUIRED=False`).
+  convenience (`oidc.stepUp.required: false`).
 - **Realm**: `dev/keycloak/realm.json` is imported on every Keycloak start
   (start-dev, ephemeral database), so it is the whole configuration: edit it
   and re-run `minikube-deploy`, which passes it with `--set-file` and a

@@ -6,6 +6,7 @@
 # validated against a vendored schema generated from openshift/api's CRD
 # (dev/kubeconform-schemas/). Pass -i (or set OFFLINE=1) to skip the remote
 # catalog when it is unreachable.
+# Also fails on a value rendered in scientific notation (see below).
 # Run by CI's helm job and `mise run helm-validate`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,6 +28,14 @@ for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml c
   # values-dev.yaml enables the bundled Keycloak, whose realm is never a chart
   # value: pass it the way `mise run minikube-deploy` does.
   [[ "$values" = values-dev.yaml ]] && extra=(--set-file keycloak.realm.configFile=dev/keycloak/realm.json)
-  helm template advisoryhub "$CHART" -f "$CHART/${values}" "${extra[@]}" \
-    | kubeconform "${args[@]}"
+  rendered=$(helm template advisoryhub "$CHART" -f "$CHART/${values}" "${extra[@]}")
+  kubeconform "${args[@]}" <<<"$rendered"
+  # Helm reads a number from a values file as a float64: rendered without
+  # int64, an env value comes out in scientific notation from 1e6 on
+  # (okd-values.yaml's GitHub App id), which the app's int settings reject at
+  # startup.
+  if grep -nE '"[0-9.]+e[+-][0-9]+"' <<<"$rendered"; then
+    echo "ERROR: ${values}: a number is rendered in scientific notation (missing | int64)" >&2
+    exit 1
+  fi
 done

@@ -113,6 +113,12 @@ django:
   useXForwardedProto: true
   # -- Proxy depth in front of the app, for per-IP rate limits and audit IPs (`TRUSTED_PROXY_COUNT`).
   trustedProxyCount: 1
+  # -- (string) AdvisoryHub's own GitHub repository (`ADVISORYHUB_REPO_URL`) — the footer's "Report an issue" and "Report a vulnerability in AdvisoryHub" links derive from it. Unset keeps the app's default; `""` removes both links.
+  # @default -- the app's, `https://github.com/eclipse-csi/advisoryhub`
+  repoUrl: null
+  # -- (string) Target of the footer's "Ask a question" link (`ADVISORYHUB_DISCUSSIONS_URL`). Unset keeps the app's default; `""` removes the link.
+  # @default -- the app's, `https://github.com/orgs/eclipse-csi/discussions`
+  discussionsUrl: null
 
 oidc:
   # -- `OIDC_RP_CLIENT_ID` — here or in the env Secret, not both; the ConfigMap omits it when empty. The client secret is never a value: env Secret, Vault, an `extraEnv` `secretKeyRef`, or generated with the bundled Keycloak (see [OIDC provider](#oidc-provider-oidc)).
@@ -138,8 +144,19 @@ oidc:
   groupClaim: groups
   # -- `OIDC_ADMIN_GROUP` — members are global admins.
   adminGroup: advisoryhub-security
-  # -- `OIDC_TRUST_EMAIL` — trust every email the provider sends, even marked unverified (operator override of INV-OIDC-6). Unlike Keycloak's per-provider "Trust email" it covers every account the provider serves: leave `false` unless none can carry an address its holder has not proven (docs/operations/configuration.md). The app refuses to boot with it and `OIDC_REQUIRE_EMAIL_VERIFIED=True`.
+  # -- `OIDC_REQUIRE_EMAIL_VERIFIED` — also distrust an email when the provider's userinfo claims (`OIDC_OP_USER_ENDPOINT`, where the app reads them — not the ID token) carry no `email_verified`: it then neither creates nor links an account (INV-OIDC-6). An explicit `email_verified: false` is distrusted whatever this value, short of `trustEmail`. `false` suits a provider that omits the claim (Kanidm); `true` one allowing unverified sign-up or federating unverified emails. Keycloak always sends the claim.
+  requireEmailVerified: false
+  # -- `OIDC_TRUST_EMAIL` — trust every email the provider sends, even marked unverified (operator override of INV-OIDC-6). Unlike Keycloak's per-provider "Trust email" it covers every account the provider serves: leave `false` unless none can carry an address its holder has not proven (docs/operations/configuration.md). The app refuses to boot with it and `requireEmailVerified: true`.
   trustEmail: false
+  # -- `OIDC_USE_PKCE` (`S256`) — most providers require it.
+  usePkce: true
+  # -- `OIDC_VERIFY_SSL` — verify the provider's TLS certificate on the pods' calls (token, userinfo, JWKS). Keep `true` in production; `false` only for a dev provider with a self-signed certificate.
+  verifySsl: true
+  stepUp:
+    # -- `STEP_UP_REQUIRED` — a fresh re-login before publishing and other sensitive actions; needs `auth_time` in the ID token and a provider honouring `prompt=login`. Keep `true` in production.
+    required: true
+    # -- `STEP_UP_MAX_AGE_SECONDS` — how recent that re-login must be.
+    maxAgeSeconds: 300
   # -- Realm of the bundled Keycloak (`keycloak.enabled`) the empty endpoints above are derived from: browser-facing ones from `keycloak.keycloak.hostname`, server-to-server ones from the in-cluster Service.
   keycloakRealm: advisoryhub
 
@@ -156,6 +173,8 @@ email:
   useTls: true
   # -- `EMAIL_USE_SSL` (implicit TLS).
   useSsl: false
+  # -- `EMAIL_TIMEOUT` (seconds) — bounds every SMTP operation, so a hung relay cannot wedge a worker.
+  timeout: 30
 
 pubRepo:
   # -- Publication repository (`PUB_REPO_URL`), e.g. `git@github.com:example/advisories.git` (ssh) or `https://…` (token).
@@ -188,6 +207,12 @@ ghsa:
   appId: 0
   # -- `GITHUB_APP_API_BASE_URL`.
   apiBaseUrl: https://api.github.com
+  # -- Publish a GHSA-linked advisory (OSV/CSAF/CVE export) when GitHub publishes it, and re-publish it when its synced content changes (`GHSA_AUTO_PUBLISH_ENABLED`, INV-GHSA-3). `false` leaves only the admins' manual publish.
+  autoPublish: true
+  # -- Beat cadence of the reconcile poll re-syncing active GHSA-linked advisories (`GHSA_SYNC_INTERVAL_HOURS`).
+  syncIntervalHours: 6
+  # -- Beat cadence of the full discovery sweep, the backstop for undelivered webhooks (`GHSA_DISCOVERY_INTERVAL_HOURS`).
+  discoveryIntervalHours: 24
 
 pmi:
   # -- `PMI_API_BASE_URL`.
@@ -250,6 +275,42 @@ readyz:
   includeBroker: true
   # -- `git ls-remote` the publication repo on every probe (`READYZ_INCLUDE_PUB_REPO`) — needs egress and the key on web pods.
   includePubRepo: false
+
+csp:
+  # -- `CSP_REPORT_ONLY` — the Content-Security-Policy is enforced; `true` sends it Report-Only, only while diagnosing a violation.
+  reportOnly: false
+  # -- `CSP_REPORT_URI` — collector URL for the `report-uri` directive (omitted when empty).
+  reportUri: ""
+
+ratelimit:
+  # -- `RATELIMIT_ENABLE` — master switch of every rate limit: the public report form's, and the per-IP / per-user limits of the API and the sensitive actions. Keep `true` in production; `false` only for local debugging (`intake.ratelimitAnon` / `ratelimitUser` tune the report form's limits).
+  enabled: true
+
+# Stale-task reapers (Celery beat, every 10 min): they fail a task row left
+# `running` by a worker killed mid-run, or `queued` by an enqueue lost to a
+# broker outage, so that it stops blocking a retry. They only touch the
+# database, so they run even with their feature off. A `running` threshold
+# counts from `started_at` and must exceed the longest a live task can run —
+# its hard time limit, or for a CVE push, which has none, its worst case —
+# or a live task is failed; a `queued` one counts from `created_at` and must
+# exceed the broker's 3600 s visibility timeout, so a delayed redelivery wins
+# first. The schema rejects a value at or below either bound.
+reaper:
+  publication:
+    # -- `PUB_TASK_STALE_RUNNING_AFTER_SECONDS` (INV-PUB-7) — above the publication task's 660 s hard time limit.
+    runningAfterSeconds: 1800
+    # -- `PUB_TASK_STALE_QUEUED_AFTER_SECONDS` — above the 3600 s broker visibility timeout.
+    queuedAfterSeconds: 7200
+  ghsaCvePush:
+    # -- `GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS` (INV-GHSA-2) — above 180 s: a push has no time limit, and its worst case is ~165 s (installation token, then 3 attempts of up to 40 s with backoff), more if GitHub answers with a long `Retry-After`; also clears the advisory's stuck "Pending" CVE-push badge.
+    runningAfterSeconds: 1800
+    # -- `GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS` — above the 3600 s broker visibility timeout.
+    queuedAfterSeconds: 7200
+  similarityCheck:
+    # -- `SIMILARITY_CHECK_STALE_RUNNING_AFTER_SECONDS` (INV-SIM-5) — above the similarity task's 360 s hard time limit.
+    runningAfterSeconds: 1800
+    # -- `SIMILARITY_CHECK_STALE_QUEUED_AFTER_SECONDS` — above the 3600 s broker visibility timeout.
+    queuedAfterSeconds: 7200
 
 # ===========================================================================
 # Secrets

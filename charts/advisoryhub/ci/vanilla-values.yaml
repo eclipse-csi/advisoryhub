@@ -53,3 +53,10 @@ web:
 metrics:
   serviceMonitor:
     enabled: true
+
+# Footer repository links removed — "" renders, where most values are omitted
+# when empty — and a CSP report collector.
+django:
+  repoUrl: ""
+csp:
+  reportUri: https://csp-collector.example.org/report

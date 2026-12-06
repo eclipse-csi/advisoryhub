@@ -38,7 +38,9 @@ pubRepo:
 
 ghsa:
   enabled: true
-  appId: 12345
+  # Above 10^6, like current GitHub App ids: dev/validate_chart.sh checks it is
+  # not rendered in scientific notation.
+  appId: 1234567
 
 rosterSync:
   enabled: true

@@ -160,10 +160,13 @@ Most hardening is on by default in `prod.py` / `base.py`; verify and complete:
 - [ ] **`/metrics` is reachable only from your monitoring network** — it is
       intentionally unauthenticated at the app layer; gate it with network policy or
       a private port, never the public ingress.
-- [ ] `RATELIMIT_ENABLE=True` and `STEP_UP_REQUIRED=True` in prod.
-- [ ] `OIDC_TRUST_EMAIL=False`, unless no account your provider serves can carry
-      an address its holder has not proven: it trusts emails the provider marks
-      unverified ([INV-OIDC-6](../specification/invariant.md#inv-oidc-6)).
+- [ ] `RATELIMIT_ENABLE=True`, `STEP_UP_REQUIRED=True` and `OIDC_VERIFY_SSL=True`
+      in prod (Helm chart: `ratelimit.enabled`, `oidc.stepUp.required` and
+      `oidc.verifySsl`, all `true` by default).
+- [ ] `OIDC_TRUST_EMAIL=False` (Helm chart: `oidc.trustEmail`, `false` by
+      default), unless no account your provider serves can carry an address its
+      holder has not proven: it trusts emails the provider marks unverified
+      ([INV-OIDC-6](../specification/invariant.md#inv-oidc-6)).
 - [ ] Account **ban** (`is_active=False`, from the Admin Console) is the one
       app-side override that revokes access the IdP grants — it drops a live
       session immediately ([INV-AUTH-8](../specification/invariant.md#inv-auth-8));

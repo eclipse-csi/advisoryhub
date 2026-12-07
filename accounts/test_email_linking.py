@@ -206,3 +206,18 @@ def test_email_fallback_links_when_trusted_despite_unverified(backend, make_user
     user = make_user(email="link@example.org")
     claims = {"sub": "brand-new-sub", "email": "link@example.org", "email_verified": False}
     assert list(backend.filter_users_by_claims(claims)) == [user]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("trusted", "written"), [(False, ""), (True, "legacy@example.org")])
+def test_email_write_on_sub_match_follows_trust(backend, settings, trusted, written):
+    # The _apply_claims email-write guard: an account matched by sub but holding no
+    # email (a legacy row — create_user always sets one) takes only a trusted email.
+    settings.OIDC_TRUST_EMAIL = trusted
+    user = User.objects.create(email="", oidc_subject="legacy-sub")
+    claims = {"sub": "legacy-sub", "email": "legacy@example.org", "email_verified": False}
+
+    backend.update_user(user, claims)
+
+    user.refresh_from_db()
+    assert user.email == written

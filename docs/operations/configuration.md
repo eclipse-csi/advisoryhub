@@ -80,6 +80,7 @@ end-to-end setup. All endpoints come from your provider's discovery document.
 | `OIDC_USE_PKCE` † | `True` | PKCE (`S256`); most modern providers require it. |
 | `OIDC_GROUP_CLAIM` | `groups` | The claim carrying group membership. |
 | `OIDC_ADMIN_GROUP` | `advisoryhub-security` | Membership grants global admin + Django `is_staff`/`is_superuser`. |
+| `OIDC_TRUST_EMAIL` | `False` | Treats every email the provider sends as verified, even with `email_verified: false`: the counterpart of Keycloak's *Trust email*, for a provider whose addresses are verified upstream but marked unverified (e.g. Keycloak federating an LDAP directory). It moves [INV-OIDC-6](../specification/invariant.md#inv-oidc-6)'s guarantee to the provider's directory, so prefer fixing the provider. Refused with `OIDC_REQUIRE_EMAIL_VERIFIED=True`. |
 
 ## 5. Step-up authentication
 

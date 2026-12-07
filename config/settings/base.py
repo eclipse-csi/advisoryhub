@@ -10,7 +10,7 @@ from pathlib import Path
 
 import environ
 
-from ._guards import INSECURE_SECRET_KEY_DEFAULT
+from ._guards import INSECURE_SECRET_KEY_DEFAULT, require_consistent_email_trust
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -425,6 +425,14 @@ OIDC_ADMIN_GROUP = env("OIDC_ADMIN_GROUP")
 # keeps account linking working. Set True for an OP that allows unverified-email
 # signup, or that federates an upstream forwarding `email` without re-verification.
 OIDC_REQUIRE_EMAIL_VERIFIED = env.bool("OIDC_REQUIRE_EMAIL_VERIFIED", default=False)
+# Operator override of INV-OIDC-6: treat every email the OP sends as verified,
+# even with `email_verified: false` — the counterpart of Keycloak's "Trust email".
+# Only for an OP whose addresses are all verified upstream but marked unverified
+# (e.g. a Keycloak realm federating an LDAP directory without "Trust email"): the
+# invariant's guarantee then rests on that directory, so prefer fixing the OP.
+# Refused together with OIDC_REQUIRE_EMAIL_VERIFIED.
+OIDC_TRUST_EMAIL = env.bool("OIDC_TRUST_EMAIL", default=False)
+require_consistent_email_trust(require_verified=OIDC_REQUIRE_EMAIL_VERIFIED, trust=OIDC_TRUST_EMAIL)
 
 # ---------------------------------------------------------------------------
 # Celery / Valkey

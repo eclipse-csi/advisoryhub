@@ -1,9 +1,9 @@
-"""Startup guards for production settings.
+"""Startup guards for settings.
 
 Kept dependency-light (only ``django.core.exceptions``) and free of any
 settings import so it can be pulled into both ``base`` (for the sentinel
-default) and ``prod`` (for the guard) without an import cycle, and unit-tested
-in isolation.
+default and the guards every environment runs) and ``prod`` (for the
+production-only guard) without an import cycle, and unit-tested in isolation.
 """
 
 from __future__ import annotations
@@ -30,4 +30,20 @@ def require_production_secret_key(secret_key: str) -> None:
         raise ImproperlyConfigured(
             "DJANGO_SECRET_KEY must be set to a unique, secret value in "
             "production; the development default is not permitted."
+        )
+
+
+def require_consistent_email_trust(*, require_verified: bool, trust: bool) -> None:
+    """Refuse ``OIDC_TRUST_EMAIL`` together with ``OIDC_REQUIRE_EMAIL_VERIFIED``.
+
+    The first declares every email the OP sends verified; the second distrusts
+    even an email without ``email_verified`` (INV-OIDC-6). Together they say
+    opposite things about the OP, and the override would silently win: fail the
+    boot instead of guessing which one the operator meant.
+    """
+    if require_verified and trust:
+        raise ImproperlyConfigured(
+            "OIDC_TRUST_EMAIL and OIDC_REQUIRE_EMAIL_VERIFIED cannot both be True: "
+            "the first trusts every email the OP sends, the second distrusts even "
+            "an email without email_verified (INV-OIDC-6)."
         )

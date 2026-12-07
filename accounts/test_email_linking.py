@@ -165,3 +165,44 @@ def test_email_fallback_refused_when_absent_and_strict(backend, make_user, setti
     make_user(email="link@example.org")
     claims = {"sub": "brand-new-sub", "email": "link@example.org"}  # absent
     assert list(backend.filter_users_by_claims(claims)) == []
+
+
+# --- operator override: OIDC_TRUST_EMAIL trusts the OP's emails (INV-OIDC-6) ---
+#
+# For an OP whose addresses are all verified upstream but marked unverified
+# (Keycloak federating an LDAP directory without "Trust email"). Off by default:
+# the tests above run with it off and keep blocking an explicit falsey claim.
+
+
+def test_trust_email_is_off_by_default(settings):
+    assert settings.OIDC_TRUST_EMAIL is False
+
+
+@pytest.mark.parametrize("claim", [False, "false", None])
+def test_trust_email_overrides_explicit_unverified(settings, claim):
+    settings.OIDC_TRUST_EMAIL = True
+    assert _email_is_verified({"email": "a@b.org", "email_verified": claim}) is True
+
+
+@pytest.mark.django_db
+def test_create_user_redeems_when_trusted_despite_unverified(backend, invited, settings):
+    settings.OIDC_TRUST_EMAIL = True
+    advisory, target, invitation = invited
+    claims = {"sub": "ldap-sub", "email": target, "email_verified": False}
+
+    user = backend.create_user(claims)
+
+    assert user.email == target
+    invitation.refresh_from_db()
+    assert invitation.redeemed_at is not None
+    assert AdvisoryAccessGrant.objects.filter(
+        advisory=advisory, principal_type=PrincipalType.USER, principal_id=user.pk
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_email_fallback_links_when_trusted_despite_unverified(backend, make_user, settings):
+    settings.OIDC_TRUST_EMAIL = True
+    user = make_user(email="link@example.org")
+    claims = {"sub": "brand-new-sub", "email": "link@example.org", "email_verified": False}
+    assert list(backend.filter_users_by_claims(claims)) == [user]

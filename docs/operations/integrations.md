@@ -24,6 +24,15 @@ credentials: `OIDC_OP_AUTHORIZATION_ENDPOINT`, `OIDC_OP_TOKEN_ENDPOINT`,
 `OIDC_RP_CLIENT_SECRET`, and `OIDC_RP_SIGN_ALGO` (match the provider's token
 signing algorithm).
 
+**Verified emails.** AdvisoryHub creates or links an account from the `email`
+claim only when the provider marks it verified ([INV-OIDC-6](../specification/invariant.md#inv-oidc-6)):
+with `email_verified: false` in the userinfo response, the login fails. If your
+provider marks verified addresses unverified (typically Keycloak federating an
+LDAP directory without *Trust email*), turn *Trust email* on in the provider or
+mark the users verified. `OIDC_TRUST_EMAIL=True` is the application-side
+fallback: it trusts every email the provider sends, so use it only when the
+provider's directory holds verified addresses only.
+
 **Model the groups.** The provider must emit a **`groups`** claim
 (`OIDC_GROUP_CLAIM`) listing each user's groups. On every login AdvisoryHub
 replaces the user's local groups from that claim ([INV-OIDC-1](../specification/invariant.md#inv-oidc-1)) and recomputes

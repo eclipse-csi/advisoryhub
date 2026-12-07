@@ -84,6 +84,13 @@ oidc:
   signAlgo: RS256
   groupClaim: groups
   adminGroup: advisoryhub-security
+  # OIDC_TRUST_EMAIL: trust every email the provider sends, even marked
+  # unverified (operator override of INV-OIDC-6). Unlike Keycloak's
+  # per-provider "Trust email" it covers every account the provider serves:
+  # leave false unless none can carry an address its holder has not proven
+  # (docs/operations/configuration.md). The app refuses to boot with it and
+  # OIDC_REQUIRE_EMAIL_VERIFIED=True.
+  trustEmail: false
 
 email:
   backend: django.core.mail.backends.smtp.EmailBackend

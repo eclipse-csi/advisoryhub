@@ -450,9 +450,26 @@ bundled rules/dashboards (`files/`, byte-copies of `dev/observability/`
 guarded by `dev/check_chart_assets.sh`) select on those job names. Dashboard
 datasource uid is rewritten to `metrics.grafanaDashboards.datasourceUid`.
 
-Prometheus scrapes web pods by IP (`Host: <pod-ip>:8000`), which the public
+**Scraping without the prometheus-operator.** Scrape every pod, not the
+Service: discover them with `kubernetes_sd_configs` (role `endpoints`), keeping
+the `http` port of the `<release>-web` Service and the `metrics` port of
+`<release>-worker-metrics`, as the bundled Prometheus does — the scrape config
+is in [`docs/operations/deploy-kubernetes.md` §7](../../docs/operations/deploy-kubernetes.md#7-monitoring).
+Prometheus then needs `list`/`watch` on the namespace's endpoints, services and
+pods. Such a scrape sends `Host: <pod-ip>:8000`, which the public
 `DJANGO_ALLOWED_HOSTS` would reject with a 400: the chart passes each web pod
 its own IP (`POD_IP`, downward API), which the app appends to `ALLOWED_HOSTS`.
+
+A `static_configs` target on the Service (`<release>-web.<namespace>:8000`)
+needs no permission and is accepted too: the chart adds the web Service's
+in-cluster names (`<svc>`, `<svc>.<namespace>`, `<svc>.<namespace>.svc`,
+`<svc>.<namespace>.svc.cluster.local`) to `DJANGO_ALLOWED_HOSTS` whenever it
+sets that list. But the Service sends each scrape to one pod, under a single
+`instance`: with more than one web replica (`web.replicaCount` is 2) the series
+jump from pod to pod, counters seem to reset, and `rate()`, the bundled alerts
+and the dashboards go wrong. Keep it for a single replica, workers included.
+Either way, name the jobs `advisoryhub-web` and `advisoryhub-worker` to use the
+bundled rules and dashboards.
 
 **Logs**: `logging.grafanaCollect.enabled` labels the app pods (web, worker,
 beat, migrate) `logging.grafana.com/collect: "true"`, the label a Grafana log
@@ -496,8 +513,8 @@ mise run minikube-forward-stop                  # stop its background port-forwa
 
 `chart-e2e` (`dev/chart_e2e.sh`, `ci/install-values.yaml`) installs the chart
 for real on kind — bundled PostgreSQL and Valkey, NetworkPolicies on — then
-runs `helm test`, checks `/readyz` and `/metrics` by pod IP from inside a web
-pod, checks that a pod outside the allowed peers is blocked while an allowed
+runs `helm test`, checks `/readyz`, and `/metrics` by pod IP and by web Service
+name, from inside a web pod, checks that a pod outside the allowed peers is blocked while an allowed
 one gets through, and upgrades; then installs it again in a second namespace
 on an external PostgreSQL, where the migrations run as a pre-install hook.
 It catches what rendering cannot: server-side apply rejections, hook
@@ -550,7 +567,7 @@ subchart bumps (review-only).
 | containerSecurityContext.allowPrivilegeEscalation | bool | `false` | Forbid privilege escalation. |
 | containerSecurityContext.capabilities | object | `{"drop":["ALL"]}` | Linux capabilities (all dropped). |
 | containerSecurityContext.readOnlyRootFilesystem | bool | `true` | Read-only root filesystem. The image supports it: writes go to the `/tmp` and metrics emptyDirs, and the entrypoint registers the arbitrary UID through nss_wrapper in `/tmp`. |
-| django.allowedHosts | list | derived from `route.host` / `ingress.hosts` | Hostnames the app serves (`DJANGO_ALLOWED_HOSTS`). Override only if you know why — decoupling them from the exposure produces opaque CSRF 403s. |
+| django.allowedHosts | list | derived from `route.host` / `ingress.hosts` | Hostnames the app serves (`DJANGO_ALLOWED_HOSTS`, to which the chart adds the web Service's in-cluster names for a Prometheus scraping the Service). Override only if you know why — decoupling them from the exposure produces opaque CSRF 403s. |
 | django.csrfTrustedOrigins | list | `https://<host>` for each derived host | CSRF origins (`CSRF_TRUSTED_ORIGINS`). |
 | django.baseUrl | string | `https://<primary host>` | Absolute-URL base for links in notification emails (`ADVISORYHUB_BASE_URL`). |
 | django.timeZone | string | `"UTC"` | `DJANGO_TIME_ZONE`. |

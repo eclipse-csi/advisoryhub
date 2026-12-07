@@ -11,8 +11,9 @@
 #      no "relation … does not exist" in the worker logs);
 #   4. helm test (the test pod → web /healthz, through the web NetworkPolicy);
 #   5. from inside a web pod: /readyz (database, cache, broker) and /metrics
-#      with Host: <pod-ip>:8000 — how any Prometheus scrapes it, the case
-#      DJANGO_ALLOWED_HOSTS alone answers with a 400;
+#      with Host: <pod-ip>:8000 — how a Prometheus discovering the pods scrapes
+#      it — then Host: <web-service>.<namespace>:8000 — a static target on the
+#      Service — both cases DJANGO_ALLOWED_HOSTS alone answers with a 400;
 #   6. NetworkPolicy enforced: a probe with the test pod's labels reaches web,
 #      the same probe from any other pod does not;
 #   7. helm upgrade --wait and helm test again; the migrate Job, a release
@@ -148,7 +149,7 @@ print(body)
 assert '\"ok\"' in body, body
 "
 
-step "/metrics with Host: $pod_ip:8000 — how Prometheus scrapes it"
+step "/metrics with Host: $pod_ip:8000 — a Prometheus discovering the pods"
 # A scrape by pod IP arrives with Host: <pod-ip>:8000, which DJANGO_ALLOWED_HOSTS
 # alone answers with a 400 (the chart's POD_IP fixes it). What matters is the
 # Host header, so connect over loopback like /readyz above.
@@ -159,6 +160,17 @@ r = urllib.request.urlopen(req, timeout=10)
 body = r.read().decode()
 assert r.status == 200 and '# HELP' in body, r.status
 print(r.status, len(body.splitlines()), 'lines')
+"
+
+step "/metrics with Host: $release-web.$ns:8000 — a static target on the Service"
+# A Prometheus scraping the Service sends its name as Host, which the chart adds
+# to DJANGO_ALLOWED_HOSTS with the web Service's other in-cluster names.
+in_web "
+import urllib.request
+req = urllib.request.Request('http://127.0.0.1:8000/metrics', headers={'Host': '$release-web.$ns:8000'})
+r = urllib.request.urlopen(req, timeout=10)
+assert r.status == 200 and '# HELP' in r.read().decode(), r.status
+print(r.status)
 "
 
 step "NetworkPolicy enforced: a pod outside the allowed peers cannot reach web"

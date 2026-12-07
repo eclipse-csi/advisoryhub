@@ -46,7 +46,7 @@ What `prod.py` changes is detailed in
 |---|---|---|
 | `DJANGO_SECRET_KEY` | `insecure-change-me` | **Secret. Required.** Session/CSRF signing key — a long random string. |
 | `DJANGO_DEBUG` | `False` | Never `True` in production. |
-| `DJANGO_ALLOWED_HOSTS` | `*` | **Required.** Comma-separated hostnames, e.g. `advisoryhub.example.org`. |
+| `DJANGO_ALLOWED_HOSTS` | `*` | **Required.** Comma-separated hostnames, e.g. `advisoryhub.example.org`. The Helm chart derives it from `route.host` / `ingress.hosts` (or `django.allowedHosts`) and adds the web Service's in-cluster names, sent as `Host` by a Prometheus scraping a static target on the Service. |
 | `POD_IP` | *(empty)* | This pod's IP, appended to `ALLOWED_HOSTS` so Prometheus can scrape `/metrics` by pod IP (otherwise a 400 `DisallowedHost`). The Helm chart sets it on web from the downward API; leave it unset elsewhere. |
 | `DJANGO_TIME_ZONE` | `UTC` | Keep `UTC`. |
 | `ADVISORYHUB_REPO_URL` | `https://github.com/eclipse-csi/advisoryhub` | AdvisoryHub's own repository: the footer's "Report an issue" (`/issues/new`) and "Report a vulnerability in AdvisoryHub" (`/security/advisories/new`) links derive from it. Empty removes both links. |

@@ -443,6 +443,52 @@ on those names. On OKD, enable
 [user-workload monitoring](https://docs.okd.io/latest/observability/monitoring/enabling-monitoring-for-user-defined-projects.html)
 and drop the `labels`.
 
+**Without the prometheus-operator.** Point your Prometheus at every pod, not at
+the Service, with Kubernetes service discovery confined to the release
+namespace — the jobs the bundled Prometheus runs (`<release>` stands for the
+chart's full name, `advisoryhub` for a release named `advisoryhub`):
+
+```yaml
+scrape_configs:
+  - job_name: advisoryhub-web            # the name the bundled rules and dashboards select
+    metrics_path: /metrics
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces: { names: [<namespace>] }
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+        regex: <release>-web;http
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+  - job_name: advisoryhub-worker         # needs metrics.enabled (the default)
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces: { names: [<namespace>] }
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+        regex: <release>-worker-metrics;metrics
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+```
+
+Its service account needs `list` and `watch` on the endpoints, services and
+pods of the namespace (a RoleBinding to the built-in `view` ClusterRole grants
+them, among others). Such a scrape sends `Host: <pod-ip>:8000`: web pods add
+their own IP to `ALLOWED_HOSTS` (`POD_IP`, set by the chart), so it is accepted.
+
+A `static_configs` target on the Service (`<release>-web.<namespace>:8000`)
+needs no permission, and its `Host` is accepted too: the chart adds the web
+Service's in-cluster names to `DJANGO_ALLOWED_HOSTS`. But the Service sends each
+scrape to one pod, all under one `instance`: with more than one web replica
+(`web.replicaCount` is 2) the series jump from pod to pod, counters seem to
+reset, and `rate()`, the alert rules and the dashboards go wrong. Use it only
+with a single web replica, and the same for the worker exporter
+(`<release>-worker-metrics:9808`) with a single worker. With
+`networkPolicy.enabled`, `networkPolicy.monitoringPeers` must select the
+Prometheus pods either way.
+
 **Bundled Prometheus & Grafana (dev/eval).** Without a cluster monitoring
 stack, `prometheus.enabled` and `grafana.enabled` deploy a Prometheus server
 (prometheus-community chart) and a Grafana (grafana-community chart) next to the
@@ -454,8 +500,7 @@ datasource for that Prometheus. They read ConfigMaps only, through a Role the
 chart renders in place of the subchart's, which would also grant every Secret
 of the namespace. Short retention, no Alertmanager, ephemeral
 Grafana: production keeps using the cluster's monitoring with the settings
-above. Web pods add their own IP to `ALLOWED_HOSTS` (`POD_IP`, set by the
-chart) so that any Prometheus can scrape them by pod IP.
+above.
 
 **Logs**: `logging.grafanaCollect.enabled` labels the app pods
 `logging.grafana.com/collect: "true"`, for a Grafana log collector (Alloy,
@@ -490,8 +535,8 @@ kubeconform included for `values-dev.yaml` (rendered with the dev Keycloak
 realm, §9), and `helm-docs-check`. `.github/workflows/chart-e2e.yml` runs
 `chart-e2e` on chart, image and settings changes: the chart installed for
 real on kind (`ci/install-values.yaml` — bundled PostgreSQL and Valkey,
-NetworkPolicies on), `helm test`, `/readyz` and `/metrics` by pod IP from a
-web pod, a pod outside the allowed peers blocked while an allowed one gets
+NetworkPolicies on), `helm test`, `/readyz` and `/metrics` (by pod IP and by
+web Service name) from a web pod, a pod outside the allowed peers blocked while an allowed one gets
 through, then `helm upgrade`, and a fresh install on an external PostgreSQL
 (migrations as a pre-install hook). It
 builds the image, so it needs the `dhi.io` credentials (`DOCKER_HUB_*`, as

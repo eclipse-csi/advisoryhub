@@ -1124,7 +1124,8 @@ so a deploy that leaves it on the development default fails to boot),
 (`json`/`plain`), `LOG_LEVEL`, `CSRF_TRUSTED_ORIGINS`, `POD_IP` (set by the
 Helm chart on web from the downward API and appended to `ALLOWED_HOSTS`, so
 Prometheus can scrape `/metrics` by pod IP — the public-host list alone answers
-it with a 400 `DisallowedHost`).
+it with a 400 `DisallowedHost`; for a static scrape target on the web Service,
+the chart also adds that Service's in-cluster names to `DJANGO_ALLOWED_HOSTS`).
 
 **Reverse proxy / edge TLS.** `USE_X_FORWARDED_PROTO` (default False —
 trust the edge's `X-Forwarded-Proto` so `request.is_secure()` works

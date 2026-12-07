@@ -81,9 +81,10 @@ list.
 # it would corrupt its single-process exporter (common/celery_metrics.py).
 - name: PROMETHEUS_MULTIPROC_DIR
   value: {{ .Values.web.prometheusMultiprocDir.path | quote }}
-# Pod IP, appended to ALLOWED_HOSTS (config/settings/base.py): Prometheus
-# scrapes /metrics by pod IP (Host: <pod-ip>:8000), which DJANGO_ALLOWED_HOSTS
-# — the public hosts — would otherwise reject with a 400.
+# Pod IP, appended to ALLOWED_HOSTS (config/settings/base.py): a Prometheus
+# discovering the pods scrapes /metrics by pod IP (Host: <pod-ip>:8000), which
+# DJANGO_ALLOWED_HOSTS — the public hosts and the web Service's names — would
+# otherwise reject with a 400.
 - name: POD_IP
   valueFrom:
     fieldRef:

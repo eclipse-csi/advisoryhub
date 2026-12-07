@@ -96,7 +96,7 @@ containerSecurityContext:
 # Django / app-wide configuration (non-secret; rendered into the ConfigMap)
 # ===========================================================================
 django:
-  # -- Hostnames the app serves (`DJANGO_ALLOWED_HOSTS`). Override only if you know why — decoupling them from the exposure produces opaque CSRF 403s.
+  # -- Hostnames the app serves (`DJANGO_ALLOWED_HOSTS`, to which the chart adds the web Service's in-cluster names for a Prometheus scraping the Service). Override only if you know why — decoupling them from the exposure produces opaque CSRF 403s.
   # @default -- derived from `route.host` / `ingress.hosts`
   allowedHosts: []
   # -- CSRF origins (`CSRF_TRUSTED_ORIGINS`).

@@ -219,10 +219,11 @@ ALLOWED_HOSTS = env("DJANGO_ALLOWED_HOSTS")
 def _allowed_hosts_with_pod_ip(hosts: list[str], pod_ip: str) -> list[str]:
     """``hosts`` plus this pod's own IP (bracketed if IPv6), if one is given.
 
-    Prometheus scrapes ``/metrics`` by pod IP (``Host: <pod-ip>:8000``), which a
-    list of public hostnames rejects with a 400 (``DisallowedHost``). The Helm
-    chart passes the pod IP through the downward API (``POD_IP``); only that one
-    address is added, and nothing changes when every host is already allowed.
+    A Prometheus discovering the pods scrapes ``/metrics`` by pod IP
+    (``Host: <pod-ip>:8000``), which a list of public hostnames rejects with a
+    400 (``DisallowedHost``). The Helm chart passes the pod IP through the
+    downward API (``POD_IP``); only that one address is added, and nothing
+    changes when every host is already allowed.
     """
     if not pod_ip or "*" in hosts:
         return hosts

@@ -152,7 +152,13 @@ rejects that at settings load, crash-looping every pod.
 DJANGO_SETTINGS_MODULE: "config.settings.prod"
 DJANGO_TIME_ZONE: {{ .Values.django.timeZone | quote }}
 {{- if $hosts }}
-DJANGO_ALLOWED_HOSTS: {{ join "," $hosts | quote }}
+{{- /* Plus the web Service's in-cluster names, sent as Host by a Prometheus
+scraping a static target on the Service (<svc>.<ns>:8000). Only when the list
+is restricted: without hosts the app allows every host already. */}}
+{{- $svc := printf "%s-web" (include "advisoryhub.fullname" .) }}
+{{- $ns := .Release.Namespace }}
+{{- $svcHosts := list $svc (printf "%s.%s" $svc $ns) (printf "%s.%s.svc" $svc $ns) (printf "%s.%s.svc.cluster.local" $svc $ns) }}
+DJANGO_ALLOWED_HOSTS: {{ concat $hosts $svcHosts | uniq | join "," | quote }}
 {{- end }}
 USE_X_FORWARDED_PROTO: {{ ternary "True" "False" .Values.django.useXForwardedProto | quote }}
 TRUSTED_PROXY_COUNT: {{ .Values.django.trustedProxyCount | int64 | quote }}

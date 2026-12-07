@@ -52,7 +52,8 @@ Custom worker series:
 tmpfs) and run with `gunicorn config.wsgi -c gunicorn.conf.py`; otherwise the
 custom counters report only the worker that served the scrape. Run the Celery
 worker with `--pool=threads` so one exporter sees all task threads. Scrape **both**
-the web and worker targets.
+the web and worker targets — on Kubernetes every pod, not the Service, as
+[deploy-kubernetes.md §7](./deploy-kubernetes.md#7-monitoring) explains.
 
 ---
 

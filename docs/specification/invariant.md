@@ -1487,7 +1487,7 @@ access; or the login full-replace silently wipes roster-driven membership.
 ---
 
 <a id="inv-oidc-6"></a>
-### INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity   [High]
+### INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity, short of an operator override   [High]
 
 **Statement.** The OIDC `email` claim is trusted to identify a user — to link to
 an existing account (the email *fallback* in
@@ -1495,11 +1495,11 @@ an existing account (the email *fallback* in
 (`create_user`), to be written onto a `User` (`_apply_claims`), and thereby to
 redeem `PendingInvitation`s addressed to that address — **only when**
 `_email_is_verified(claims)` holds. The stable `sub` match is authoritative and
-unaffected. When the OP marks the email unverified, the email fallback returns no
-user and account creation is **refused** (`SuspiciousOperation`, caught by the
-library's `authenticate` and routed to the audited `login_failure`): no `User`
-row is created, the unique address is not squatted, and no invitation is
-redeemed. An *explicit* falsey `email_verified` (`false`, `"false"`, `null`)
+unaffected. When the OP marks the email unverified (and the operator override
+below is off), the email fallback returns no user and account creation is
+**refused** (`SuspiciousOperation`, caught by the library's `authenticate` and
+routed to the audited `login_failure`): no `User` row is created, the unique
+address is not squatted, and no invitation is redeemed. An *explicit* falsey `email_verified` (`false`, `"false"`, `null`)
 blocks, unless the operator override below is on. The **absent** case follows
 `OIDC_REQUIRE_EMAIL_VERIFIED` (default `False` → trusted, because our single
 configured OP, Kanidm, omits the claim); set it `True` for an OP that allows
@@ -1508,15 +1508,20 @@ re-verification.
 
 **Operator override.** `OIDC_TRUST_EMAIL` (default `False`) makes
 `_email_is_verified` hold for every email the OP sends, whatever
-`email_verified` says — the counterpart of Keycloak's *Trust email*. It is for an
-OP whose addresses are all verified upstream but which marks them unverified,
-e.g. a Keycloak realm federating an LDAP directory, populated only with verified
-addresses, without *Trust email* on the federation. Turning it on moves this
-invariant's guarantee to the OP's directory: anyone who can hold an OP account
-carrying an address they do not own then links to, creates and redeems
-invitations for that address. Prefer fixing the OP (*Trust email* on the
-federation, or the users marked verified). It cannot be combined with
-`OIDC_REQUIRE_EMAIL_VERIFIED=True`: the boot is refused.
+`email_verified` says. It is for an OP whose addresses are all verified upstream
+but which marks them unverified, e.g. a Keycloak realm federating an LDAP
+directory, populated only with verified addresses, without *Trust email* on the
+federation. Unlike Keycloak's *Trust email*, set per user federation or identity
+provider, it covers **every account the OP serves**: it is sound only if none of
+them can carry an address its holder has not proven — no self-registration, no
+other identity provider or local account with an unverified address, no user
+able to change their own email. Turning it on moves this invariant's guarantee
+to the OP: anyone who can hold an OP account carrying an address they do not own
+then signs into the account holding that address (the email fallback, which
+also rewrites its `oidc_subject`), or creates one with it and redeems its
+invitations. Prefer fixing the OP (*Trust email* on the federation, or the users
+marked verified). It cannot be combined with `OIDC_REQUIRE_EMAIL_VERIFIED=True`:
+the boot is refused.
 
 **Rationale.** AdvisoryHub is admin-provisioned and invitation-based; an
 unverified email is an attacker-controllable identity assertion. Trusting it on
@@ -1538,7 +1543,8 @@ linking, creation, and the email-write.
 
 **Violation impact.** An attacker who can obtain an OP token carrying a victim's
 unverified email claims any pending invitation to that address and permanently
-squats the unique `User.email`.
+squats the unique `User.email`, or, when an account already holds that address,
+signs into it through the email fallback.
 
 **Tests.** `accounts/test_email_linking.py`, `common/test_prod_settings.py`.
 

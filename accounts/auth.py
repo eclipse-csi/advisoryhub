@@ -45,10 +45,11 @@ def _email_is_verified(claims: dict[str, Any]) -> bool:
     regardless of that setting.
 
     ``OIDC_TRUST_EMAIL`` is the operator override of INV-OIDC-6: it declares
-    every email the OP sends verified, whatever ``email_verified`` says (the
-    counterpart of Keycloak's *Trust email*), for an OP whose addresses are all
-    verified upstream but marked unverified — e.g. a Keycloak realm federating an
-    LDAP directory. The invariant's guarantee then rests on that directory.
+    every email the OP sends verified, whatever ``email_verified`` says, for an
+    OP whose addresses are all verified upstream but marked unverified — e.g. a
+    Keycloak realm federating an LDAP directory. Unlike Keycloak's per-provider
+    *Trust email* it covers every account the OP serves, so the invariant's
+    guarantee then rests on the OP letting no account carry an unproven address.
     """
     if settings.OIDC_TRUST_EMAIL:
         return True

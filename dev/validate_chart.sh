@@ -6,7 +6,8 @@
 # validated against a vendored schema generated from openshift/api's CRD
 # (dev/kubeconform-schemas/). Pass -i (or set OFFLINE=1) to skip the remote
 # catalog when it is unreachable.
-# Also fails on a value rendered in scientific notation (see below).
+# Also fails on a value rendered in scientific notation, and checks that a
+# combination the app refuses at startup fails the render (see below).
 # Run by CI's helm job and `mise run helm-validate`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -39,3 +40,17 @@ for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml c
     exit 1
   fi
 done
+
+# The app refuses to boot with OIDC_TRUST_EMAIL and OIDC_REQUIRE_EMAIL_VERIFIED
+# both True (INV-OIDC-6): the chart must fail the render instead, for that reason.
+echo "=== refused: oidc.trustEmail with oidc.requireEmailVerified ==="
+if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/minimal-values.yaml" \
+    --set oidc.trustEmail=true --set oidc.requireEmailVerified=true 2>&1); then
+  echo "ERROR: oidc.trustEmail with oidc.requireEmailVerified rendered" >&2
+  exit 1
+elif ! grep -q 'oidc.trustEmail and oidc.requireEmailVerified cannot both be true' <<<"$out"; then
+  echo "ERROR: the render failed for another reason:" >&2
+  echo "$out" >&2
+  exit 1
+fi
+echo "refused as expected"

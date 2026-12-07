@@ -341,7 +341,8 @@ What the values alone don't tell:
   before setting `true`. A Keycloak realm federating an LDAP directory without
   *Trust email* marks every federated address unverified: turn *Trust email*
   on for that federation rather than set `oidc.trustEmail`, which trusts every
-  account the realm serves. The two values cannot both be `true`.
+  account the realm serves. The chart refuses both values `true`: the app
+  would not boot.
 - **Client secret.** `OIDC_RP_CLIENT_SECRET` comes from the env Secret or
   Vault — or from a Secret the provider side manages, through `extraEnv`
   (`valueFrom.secretKeyRef`; container `env` wins over `envFrom`). With the
@@ -463,8 +464,8 @@ its own IP (`POD_IP`, downward API), which the app appends to `ALLOWED_HOSTS`.
 A `static_configs` target on the Service (`<release>-web.<namespace>:8000`)
 needs no permission and is accepted too: the chart adds the web Service's
 in-cluster names (`<svc>`, `<svc>.<namespace>`, `<svc>.<namespace>.svc`,
-`<svc>.<namespace>.svc.cluster.local`) to `DJANGO_ALLOWED_HOSTS` whenever it
-sets that list. But the Service sends each scrape to one pod, under a single
+and `<svc>.<namespace>.svc.cluster.local`, on the default cluster domain only)
+to `DJANGO_ALLOWED_HOSTS` whenever it sets that list. But the Service sends each scrape to one pod, under a single
 `instance`: with more than one web replica (`web.replicaCount` is 2) the series
 jump from pod to pod, counters seem to reset, and `rate()`, the bundled alerts
 and the dashboards go wrong. Keep it for a single replica, workers included.
@@ -586,7 +587,7 @@ subchart bumps (review-only).
 | oidc.groupClaim | string | `"groups"` | `OIDC_GROUP_CLAIM` — values must be SPN-form `name@domain` (INV-OIDC-4): suffix the groups on providers emitting bare names, such as Keycloak. |
 | oidc.adminGroup | string | `"advisoryhub-security"` | `OIDC_ADMIN_GROUP` — members are global admins. |
 | oidc.requireEmailVerified | bool | `false` | `OIDC_REQUIRE_EMAIL_VERIFIED` — also distrust an email when the provider's userinfo claims (`OIDC_OP_USER_ENDPOINT`, where the app reads them — not the ID token) carry no `email_verified`: it then neither creates nor links an account (INV-OIDC-6). An explicit `email_verified: false` is distrusted whatever this value, short of `trustEmail`. `false` suits a provider that omits the claim (Kanidm); `true` one allowing unverified sign-up or federating unverified emails. Keycloak always sends the claim. |
-| oidc.trustEmail | bool | `false` | `OIDC_TRUST_EMAIL` — trust every email the provider sends, even marked unverified (operator override of INV-OIDC-6). Unlike Keycloak's per-provider "Trust email" it covers every account the provider serves: leave `false` unless none can carry an address its holder has not proven (docs/operations/configuration.md). The app refuses to boot with it and `requireEmailVerified: true`. |
+| oidc.trustEmail | bool | `false` | `OIDC_TRUST_EMAIL` — trust every email the provider sends, even marked unverified (operator override of INV-OIDC-6). Unlike Keycloak's per-provider "Trust email" it covers every account the provider serves: leave `false` unless none can carry an address its holder has not proven (docs/operations/configuration.md). The chart refuses it with `requireEmailVerified: true`, a combination the app does not boot with. |
 | oidc.usePkce | bool | `true` | `OIDC_USE_PKCE` (`S256`) — most providers require it. |
 | oidc.verifySsl | bool | `true` | `OIDC_VERIFY_SSL` — verify the provider's TLS certificate on the pods' calls (token, userinfo, JWKS). Keep `true` in production; `false` only for a dev provider with a self-signed certificate. |
 | oidc.stepUp.required | bool | `true` | `STEP_UP_REQUIRED` — a fresh re-login before publishing and other sensitive actions; needs `auth_time` in the ID token and a provider honouring `prompt=login`. Keep `true` in production. |

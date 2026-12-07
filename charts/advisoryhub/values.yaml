@@ -146,7 +146,7 @@ oidc:
   adminGroup: advisoryhub-security
   # -- `OIDC_REQUIRE_EMAIL_VERIFIED` — also distrust an email when the provider's userinfo claims (`OIDC_OP_USER_ENDPOINT`, where the app reads them — not the ID token) carry no `email_verified`: it then neither creates nor links an account (INV-OIDC-6). An explicit `email_verified: false` is distrusted whatever this value, short of `trustEmail`. `false` suits a provider that omits the claim (Kanidm); `true` one allowing unverified sign-up or federating unverified emails. Keycloak always sends the claim.
   requireEmailVerified: false
-  # -- `OIDC_TRUST_EMAIL` — trust every email the provider sends, even marked unverified (operator override of INV-OIDC-6). Unlike Keycloak's per-provider "Trust email" it covers every account the provider serves: leave `false` unless none can carry an address its holder has not proven (docs/operations/configuration.md). The app refuses to boot with it and `requireEmailVerified: true`.
+  # -- `OIDC_TRUST_EMAIL` — trust every email the provider sends, even marked unverified (operator override of INV-OIDC-6). Unlike Keycloak's per-provider "Trust email" it covers every account the provider serves: leave `false` unless none can carry an address its holder has not proven (docs/operations/configuration.md). The chart refuses it with `requireEmailVerified: true`, a combination the app does not boot with.
   trustEmail: false
   # -- `OIDC_USE_PKCE` (`S256`) — most providers require it.
   usePkce: true

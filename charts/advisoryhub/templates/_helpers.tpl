@@ -153,8 +153,9 @@ DJANGO_SETTINGS_MODULE: "config.settings.prod"
 DJANGO_TIME_ZONE: {{ .Values.django.timeZone | quote }}
 {{- if $hosts }}
 {{- /* Plus the web Service's in-cluster names, sent as Host by a Prometheus
-scraping a static target on the Service (<svc>.<ns>:8000). Only when the list
-is restricted: without hosts the app allows every host already. */}}
+scraping a static target on the Service (<svc>.<ns>:8000); the fully qualified
+one only on the default cluster.local domain. Only when the list is restricted:
+without hosts the app allows every host already. */}}
 {{- $svc := printf "%s-web" (include "advisoryhub.fullname" .) }}
 {{- $ns := .Release.Namespace }}
 {{- $svcHosts := list $svc (printf "%s.%s" $svc $ns) (printf "%s.%s.svc" $svc $ns) (printf "%s.%s.svc.cluster.local" $svc $ns) }}
@@ -530,6 +531,11 @@ namespaces), and the NetworkPolicies select their pods there. */ -}}
 {{- if and $v.enabled $override (ne (toString $override) $.Release.Namespace) -}}
 {{- fail (printf "%s.%s (%s) is not supported: the bundled %s runs in the release namespace (%s), where the app reads its Secret and the NetworkPolicies select its pods" $chart $key $override $chart $.Release.Namespace) -}}
 {{- end -}}
+{{- end -}}
+{{- /* The app refuses to boot with both (config/settings/_guards.py,
+INV-OIDC-6): fail the render rather than crash-loop the migrate Job and pods. */ -}}
+{{- if and .Values.oidc.trustEmail .Values.oidc.requireEmailVerified -}}
+{{- fail "oidc.trustEmail and oidc.requireEmailVerified cannot both be true: trustEmail trusts every email the provider sends, requireEmailVerified distrusts even one without email_verified, and the app refuses to boot with both (INV-OIDC-6)" -}}
 {{- end -}}
 {{- if .Values.valkey.enabled -}}
 {{- with .Values.valkey -}}

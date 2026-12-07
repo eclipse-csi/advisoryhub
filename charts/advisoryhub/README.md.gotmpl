@@ -341,7 +341,8 @@ What the values alone don't tell:
   before setting `true`. A Keycloak realm federating an LDAP directory without
   *Trust email* marks every federated address unverified: turn *Trust email*
   on for that federation rather than set `oidc.trustEmail`, which trusts every
-  account the realm serves. The two values cannot both be `true`.
+  account the realm serves. The chart refuses both values `true`: the app
+  would not boot.
 - **Client secret.** `OIDC_RP_CLIENT_SECRET` comes from the env Secret or
   Vault — or from a Secret the provider side manages, through `extraEnv`
   (`valueFrom.secretKeyRef`; container `env` wins over `envFrom`). With the
@@ -463,8 +464,8 @@ its own IP (`POD_IP`, downward API), which the app appends to `ALLOWED_HOSTS`.
 A `static_configs` target on the Service (`<release>-web.<namespace>:8000`)
 needs no permission and is accepted too: the chart adds the web Service's
 in-cluster names (`<svc>`, `<svc>.<namespace>`, `<svc>.<namespace>.svc`,
-`<svc>.<namespace>.svc.cluster.local`) to `DJANGO_ALLOWED_HOSTS` whenever it
-sets that list. But the Service sends each scrape to one pod, under a single
+and `<svc>.<namespace>.svc.cluster.local`, on the default cluster domain only)
+to `DJANGO_ALLOWED_HOSTS` whenever it sets that list. But the Service sends each scrape to one pod, under a single
 `instance`: with more than one web replica (`web.replicaCount` is 2) the series
 jump from pod to pod, counters seem to reset, and `rate()`, the bundled alerts
 and the dashboards go wrong. Keep it for a single replica, workers included.

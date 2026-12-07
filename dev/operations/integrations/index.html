@@ -1560,6 +1560,19 @@ credentials: <code>OIDC_OP_AUTHORIZATION_ENDPOINT</code>, <code>OIDC_OP_TOKEN_EN
 <code>OIDC_OP_USER_ENDPOINT</code>, <code>OIDC_OP_JWKS_ENDPOINT</code>, <code>OIDC_RP_CLIENT_ID</code>,
 <code>OIDC_RP_CLIENT_SECRET</code>, and <code>OIDC_RP_SIGN_ALGO</code> (match the provider's token
 signing algorithm).</p>
+<p><strong>Verified emails.</strong> On a first login, before any account is linked to the
+provider's <code>sub</code>, AdvisoryHub creates or links an account from the <code>email</code> claim
+only when the provider does not mark it unverified (<a href="../../specification/invariant/#inv-oidc-6">INV-OIDC-6</a>):
+with <code>email_verified: false</code> in the userinfo response that login fails, while an
+absent claim is trusted unless <code>OIDC_REQUIRE_EMAIL_VERIFIED=True</code>. An account
+already linked by <code>sub</code> is unaffected. If your provider marks verified addresses
+unverified (typically Keycloak federating an LDAP directory without <em>Trust
+email</em>), turn <em>Trust email</em> on for that federation or mark the users verified.
+<code>OIDC_TRUST_EMAIL=True</code> is the application-side fallback, and it is broader: it
+trusts every email the provider sends, for every account it serves, so use it
+only when no account can carry an address its holder has not proven (no
+self-registration, no other identity provider or local account with an
+unverified address, no self-service email change).</p>
 <p><strong>Model the groups.</strong> The provider must emit a <strong><code>groups</code></strong> claim
 (<code>OIDC_GROUP_CLAIM</code>) listing each user's groups. On every login AdvisoryHub
 replaces the user's local groups from that claim (<a href="../../specification/invariant/#inv-oidc-1">INV-OIDC-1</a>) and recomputes

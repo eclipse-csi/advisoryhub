@@ -2948,7 +2948,9 @@ requested are <code>openid email profile groups</code>.</p>
 True, with <code>S256</code> challenge method), <code>OIDC_VERIFY_SSL</code> (True in
 prod), <code>OIDC_GROUP_CLAIM</code>, <code>OIDC_ADMIN_GROUP</code>,
 <code>OIDC_REQUIRE_EMAIL_VERIFIED</code> (default False — reject an <em>absent</em>
-<code>email_verified</code> claim too; INV-OIDC-6). RP-initiated logout
+<code>email_verified</code> claim too; INV-OIDC-6), <code>OIDC_TRUST_EMAIL</code> (default
+False — operator override: trust every email the OP sends, even marked
+unverified; excludes the previous one; INV-OIDC-6). RP-initiated logout
 uses <code>accounts.auth.provider_logout</code>; <code>OIDC_STORE_ID_TOKEN=True</code> so
 the logout request can include <code>id_token_hint</code>.</p>
 <h3 id="37-step-up-authentication">3.7 Step-up authentication<a class="headerlink" href="#37-step-up-authentication" title="Permanent link">&para;</a></h3>
@@ -3937,7 +3939,8 @@ entries).</p>
 <code>OIDC_VERIFY_SSL</code> (default True), <code>OIDC_USE_PKCE</code> (default True),
 <code>OIDC_GROUP_CLAIM</code> (default <code>groups</code>), <code>OIDC_ADMIN_GROUP</code> (default
 <code>advisoryhub-security</code>), <code>OIDC_REQUIRE_EMAIL_VERIFIED</code> (default
-False; INV-OIDC-6).</p>
+False; INV-OIDC-6), <code>OIDC_TRUST_EMAIL</code> (default False; INV-OIDC-6
+operator override).</p>
 <p><strong>Step-up.</strong> <code>STEP_UP_REQUIRED</code> (default True),
 <code>STEP_UP_MAX_AGE_SECONDS</code> (default 300).</p>
 <p><strong>Celery / Valkey.</strong> <code>CELERY_BROKER_URL</code>, <code>CELERY_RESULT_BACKEND</code>,

@@ -1642,10 +1642,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#inv-oidc-6--unverified-oidc-email-is-never-trusted-to-establish-identity-high" class="md-nav__link">
+  <a href="#inv-oidc-6--unverified-oidc-email-is-never-trusted-to-establish-identity-short-of-an-operator-override-high" class="md-nav__link">
     <span class="md-ellipsis">
       
-        INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity [High]
+        INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity, short of an operator override [High]
       
     </span>
   </a>
@@ -3378,10 +3378,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#inv-oidc-6--unverified-oidc-email-is-never-trusted-to-establish-identity-high" class="md-nav__link">
+  <a href="#inv-oidc-6--unverified-oidc-email-is-never-trusted-to-establish-identity-short-of-an-operator-override-high" class="md-nav__link">
     <span class="md-ellipsis">
       
-        INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity [High]
+        INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity, short of an operator override [High]
       
     </span>
   </a>
@@ -4548,7 +4548,7 @@ and <a href="#appendix-b--deprecating-an-invariant">Appendix B</a>.</p>
 </tr>
 <tr>
 <td><a href="#inv-oidc-6">INV-OIDC-6</a></td>
-<td>An unverified OIDC email is never trusted to create/link an account or redeem invitations.</td>
+<td>An unverified OIDC email is never trusted to create/link an account or redeem invitations, unless the operator declares the OP's emails verified (<code>OIDC_TRUST_EMAIL</code>).</td>
 <td>Identity</td>
 <td>High</td>
 </tr>
@@ -5859,22 +5859,39 @@ from notification recipient resolution — the same <code>is_active</code> filte
 <a href="#inv-roster-1">INV-ROSTER-1</a>.</p>
 <hr />
 <p><a id="inv-oidc-6"></a></p>
-<h3 id="inv-oidc-6--unverified-oidc-email-is-never-trusted-to-establish-identity-high">INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity   [High]<a class="headerlink" href="#inv-oidc-6--unverified-oidc-email-is-never-trusted-to-establish-identity-high" title="Permanent link">&para;</a></h3>
+<h3 id="inv-oidc-6--unverified-oidc-email-is-never-trusted-to-establish-identity-short-of-an-operator-override-high">INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity, short of an operator override   [High]<a class="headerlink" href="#inv-oidc-6--unverified-oidc-email-is-never-trusted-to-establish-identity-short-of-an-operator-override-high" title="Permanent link">&para;</a></h3>
 <p><strong>Statement.</strong> The OIDC <code>email</code> claim is trusted to identify a user — to link to
 an existing account (the email <em>fallback</em> in
 <code>AdvisoryHubOIDCBackend.filter_users_by_claims</code>), to create a new one
 (<code>create_user</code>), to be written onto a <code>User</code> (<code>_apply_claims</code>), and thereby to
 redeem <code>PendingInvitation</code>s addressed to that address — <strong>only when</strong>
 <code>_email_is_verified(claims)</code> holds. The stable <code>sub</code> match is authoritative and
-unaffected. When the OP marks the email unverified, the email fallback returns no
-user and account creation is <strong>refused</strong> (<code>SuspiciousOperation</code>, caught by the
-library's <code>authenticate</code> and routed to the audited <code>login_failure</code>): no <code>User</code>
-row is created, the unique address is not squatted, and no invitation is
-redeemed. An <em>explicit</em> falsey <code>email_verified</code> (<code>false</code>, <code>"false"</code>, <code>null</code>)
-always blocks. The <strong>absent</strong> case follows <code>OIDC_REQUIRE_EMAIL_VERIFIED</code>
-(default <code>False</code> → trusted, because our single configured OP, Kanidm, omits the
-claim); set it <code>True</code> for an OP that allows unverified-email signup or federates
-an upstream that forwards <code>email</code> without re-verification.</p>
+unaffected. When the OP marks the email unverified (and the operator override
+below is off), the email fallback returns no user and account creation is
+<strong>refused</strong> (<code>SuspiciousOperation</code>, caught by the library's <code>authenticate</code> and
+routed to the audited <code>login_failure</code>): no <code>User</code> row is created, the unique
+address is not squatted, and no invitation is redeemed. An <em>explicit</em> falsey <code>email_verified</code> (<code>false</code>, <code>"false"</code>, <code>null</code>)
+blocks, unless the operator override below is on. The <strong>absent</strong> case follows
+<code>OIDC_REQUIRE_EMAIL_VERIFIED</code> (default <code>False</code> → trusted, because our single
+configured OP, Kanidm, omits the claim); set it <code>True</code> for an OP that allows
+unverified-email signup or federates an upstream that forwards <code>email</code> without
+re-verification.</p>
+<p><strong>Operator override.</strong> <code>OIDC_TRUST_EMAIL</code> (default <code>False</code>) makes
+<code>_email_is_verified</code> hold for every email the OP sends, whatever
+<code>email_verified</code> says. It is for an OP whose addresses are all verified upstream
+but which marks them unverified, e.g. a Keycloak realm federating an LDAP
+directory, populated only with verified addresses, without <em>Trust email</em> on the
+federation. Unlike Keycloak's <em>Trust email</em>, set per user federation or identity
+provider, it covers <strong>every account the OP serves</strong>: it is sound only if none of
+them can carry an address its holder has not proven — no self-registration, no
+other identity provider or local account with an unverified address, no user
+able to change their own email. Turning it on moves this invariant's guarantee
+to the OP: anyone who can hold an OP account carrying an address they do not own
+then signs into the account holding that address (the email fallback, which
+also rewrites its <code>oidc_subject</code>), or creates one with it and redeems its
+invitations. Prefer fixing the OP (<em>Trust email</em> on the federation, or the users
+marked verified). It cannot be combined with <code>OIDC_REQUIRE_EMAIL_VERIFIED=True</code>:
+the boot is refused.</p>
 <p><strong>Rationale.</strong> AdvisoryHub is admin-provisioned and invitation-based; an
 unverified email is an attacker-controllable identity assertion. Trusting it on
 the create path let an attacker holding an OP token for a victim's email redeem
@@ -5885,12 +5902,17 @@ covered only account <em>linking</em>; this invariant makes the rule uniform acr
 linking, creation, and the email-write.</p>
 <p><strong>Enforced in.</strong>
 - <code>accounts/auth.py</code> — <code>_email_is_verified</code> (the gate; honors
-  <code>OIDC_REQUIRE_EMAIL_VERIFIED</code>), <code>filter_users_by_claims</code> (link fallback),
-  <code>create_user</code> (refuses on unverified), <code>_apply_claims</code> (email-write guard).</p>
+  <code>OIDC_REQUIRE_EMAIL_VERIFIED</code> and <code>OIDC_TRUST_EMAIL</code>), <code>filter_users_by_claims</code>
+  (link fallback), <code>create_user</code> (refuses on unverified), <code>_apply_claims</code>
+  (email-write guard).
+- <code>config/settings/_guards.py</code> — <code>require_consistent_email_trust</code>, run by
+  <code>config/settings/base.py</code> (refuses <code>OIDC_TRUST_EMAIL</code> with
+  <code>OIDC_REQUIRE_EMAIL_VERIFIED</code>).</p>
 <p><strong>Violation impact.</strong> An attacker who can obtain an OP token carrying a victim's
 unverified email claims any pending invitation to that address and permanently
-squats the unique <code>User.email</code>.</p>
-<p><strong>Tests.</strong> <code>accounts/test_email_linking.py</code>.</p>
+squats the unique <code>User.email</code>, or, when an account already holds that address,
+signs into it through the email fallback.</p>
+<p><strong>Tests.</strong> <code>accounts/test_email_linking.py</code>, <code>common/test_prod_settings.py</code>.</p>
 <p><strong>Related.</strong> <a href="#inv-oidc-1">INV-OIDC-1</a>, <a href="#inv-access-2">INV-ACCESS-2</a>,
 <a href="#inv-auth-1">INV-AUTH-1</a>.</p>
 <hr />

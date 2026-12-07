@@ -1850,6 +1850,16 @@ end-to-end setup. All endpoints come from your provider's discovery document.</p
 <td><code>advisoryhub-security</code></td>
 <td>Membership grants global admin + Django <code>is_staff</code>/<code>is_superuser</code>.</td>
 </tr>
+<tr>
+<td><code>OIDC_REQUIRE_EMAIL_VERIFIED</code></td>
+<td><code>False</code></td>
+<td>Also refuses to create or link an account from an email whose <code>email_verified</code> claim is <em>absent</em>; an explicit <code>false</code> refuses already, short of <code>OIDC_TRUST_EMAIL</code> (<a href="../../specification/invariant/#inv-oidc-6">INV-OIDC-6</a>). Keep <code>False</code> for Kanidm, which omits the claim; set <code>True</code> for a provider that allows unverified-email signup or federates an upstream forwarding <code>email</code> without re-verification.</td>
+</tr>
+<tr>
+<td><code>OIDC_TRUST_EMAIL</code></td>
+<td><code>False</code></td>
+<td>Treats every email the provider sends as verified, even with <code>email_verified: false</code>, for a provider whose addresses are verified upstream but marked unverified (e.g. Keycloak federating an LDAP directory without <em>Trust email</em>). Unlike Keycloak's per-provider <em>Trust email</em>, it covers every account the provider serves: use it only when none can carry an address its holder has not proven (no self-registration, no other identity provider or local account with an unverified address, no self-service email change). It moves <a href="../../specification/invariant/#inv-oidc-6">INV-OIDC-6</a>'s guarantee to the provider, so prefer fixing the provider. Helm: <code>oidc.trustEmail</code>. Refused with <code>OIDC_REQUIRE_EMAIL_VERIFIED=True</code>.</td>
+</tr>
 </tbody>
 </table>
 <h2 id="5-step-up-authentication">5. Step-up authentication<a class="headerlink" href="#5-step-up-authentication" title="Permanent link">&para;</a></h2>

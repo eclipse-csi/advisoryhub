@@ -1709,9 +1709,13 @@ gauge stays empty.</p>
       intentionally unauthenticated at the app layer; gate it with network policy or
       a private port, never the public ingress.</li>
 <li>[ ] <code>RATELIMIT_ENABLE=True</code> and <code>STEP_UP_REQUIRED=True</code> in prod.</li>
+<li>[ ] <code>OIDC_TRUST_EMAIL=False</code>, unless no account your provider serves can carry
+      an address its holder has not proven: it trusts emails the provider marks
+      unverified (<a href="../../specification/invariant/#inv-oidc-6">INV-OIDC-6</a>).</li>
 <li>[ ] Account <strong>ban</strong> (<code>is_active=False</code>, from the Admin Console) is the one
-      app-side override of IdP authority — it drops a live session immediately
-      (<a href="../../specification/invariant/#inv-auth-8">INV-AUTH-8</a>); everything else propagates at next login.</li>
+      app-side override that revokes access the IdP grants — it drops a live
+      session immediately (<a href="../../specification/invariant/#inv-auth-8">INV-AUTH-8</a>);
+      everything else propagates at next login.</li>
 </ul>
 <hr />
 <h2 id="7-database-hardening-checklist">7. Database hardening checklist<a class="headerlink" href="#7-database-hardening-checklist" title="Permanent link">&para;</a></h2>

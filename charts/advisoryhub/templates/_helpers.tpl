@@ -178,6 +178,7 @@ OIDC_OP_LOGOUT_ENDPOINT: {{ .logoutEndpoint | quote }}
 OIDC_RP_SIGN_ALGO: {{ .signAlgo | quote }}
 OIDC_GROUP_CLAIM: {{ .groupClaim | quote }}
 OIDC_ADMIN_GROUP: {{ .adminGroup | quote }}
+OIDC_TRUST_EMAIL: {{ ternary "True" "False" .trustEmail | quote }}
 {{- end }}
 READYZ_INCLUDE_BROKER: {{ ternary "True" "False" .Values.readyz.includeBroker | quote }}
 READYZ_INCLUDE_PUB_REPO: {{ ternary "True" "False" .Values.readyz.includePubRepo | quote }}

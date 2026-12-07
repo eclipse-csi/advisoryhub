@@ -86,7 +86,7 @@ and [Appendix B](#appendix-b--deprecating-an-invariant).
 | [INV-OIDC-3](#inv-oidc-3) | `is_staff` / `is_superuser` track admin-group membership on each login. | Identity | High |
 | [INV-OIDC-4](#inv-oidc-4) | OIDC group claim values are filtered to SPN form before mirroring. | Identity | Medium |
 | [INV-OIDC-5](#inv-oidc-5) | Provisioned (shadow) roster users hold no authorization; roster sync never writes `user.groups`. | Identity | High |
-| [INV-OIDC-6](#inv-oidc-6) | An unverified OIDC email is never trusted to create/link an account or redeem invitations. | Identity | High |
+| [INV-OIDC-6](#inv-oidc-6) | An unverified OIDC email is never trusted to create/link an account or redeem invitations, unless the operator declares the OP's emails verified (`OIDC_TRUST_EMAIL`). | Identity | High |
 | [INV-ROSTER-1](#inv-roster-1) | Shadow roster members get the team's default notifications for their project only, never internal comments; reach is not access. | Notifications | Medium |
 | [INV-PUB-1](#inv-pub-1) | Each publication clone uses a fresh `TemporaryDirectory`. | Publication | Critical |
 | [INV-PUB-2](#inv-pub-2) | SSH and token authentication are mutually exclusive. | Publication | Medium |
@@ -1487,7 +1487,7 @@ access; or the login full-replace silently wipes roster-driven membership.
 ---
 
 <a id="inv-oidc-6"></a>
-### INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity   [High]
+### INV-OIDC-6 — Unverified OIDC email is never trusted to establish identity, short of an operator override   [High]
 
 **Statement.** The OIDC `email` claim is trusted to identify a user — to link to
 an existing account (the email *fallback* in
@@ -1495,15 +1495,33 @@ an existing account (the email *fallback* in
 (`create_user`), to be written onto a `User` (`_apply_claims`), and thereby to
 redeem `PendingInvitation`s addressed to that address — **only when**
 `_email_is_verified(claims)` holds. The stable `sub` match is authoritative and
-unaffected. When the OP marks the email unverified, the email fallback returns no
-user and account creation is **refused** (`SuspiciousOperation`, caught by the
-library's `authenticate` and routed to the audited `login_failure`): no `User`
-row is created, the unique address is not squatted, and no invitation is
-redeemed. An *explicit* falsey `email_verified` (`false`, `"false"`, `null`)
-always blocks. The **absent** case follows `OIDC_REQUIRE_EMAIL_VERIFIED`
-(default `False` → trusted, because our single configured OP, Kanidm, omits the
-claim); set it `True` for an OP that allows unverified-email signup or federates
-an upstream that forwards `email` without re-verification.
+unaffected. When the OP marks the email unverified (and the operator override
+below is off), the email fallback returns no user and account creation is
+**refused** (`SuspiciousOperation`, caught by the library's `authenticate` and
+routed to the audited `login_failure`): no `User` row is created, the unique
+address is not squatted, and no invitation is redeemed. An *explicit* falsey `email_verified` (`false`, `"false"`, `null`)
+blocks, unless the operator override below is on. The **absent** case follows
+`OIDC_REQUIRE_EMAIL_VERIFIED` (default `False` → trusted, because our single
+configured OP, Kanidm, omits the claim); set it `True` for an OP that allows
+unverified-email signup or federates an upstream that forwards `email` without
+re-verification.
+
+**Operator override.** `OIDC_TRUST_EMAIL` (default `False`) makes
+`_email_is_verified` hold for every email the OP sends, whatever
+`email_verified` says. It is for an OP whose addresses are all verified upstream
+but which marks them unverified, e.g. a Keycloak realm federating an LDAP
+directory, populated only with verified addresses, without *Trust email* on the
+federation. Unlike Keycloak's *Trust email*, set per user federation or identity
+provider, it covers **every account the OP serves**: it is sound only if none of
+them can carry an address its holder has not proven — no self-registration, no
+other identity provider or local account with an unverified address, no user
+able to change their own email. Turning it on moves this invariant's guarantee
+to the OP: anyone who can hold an OP account carrying an address they do not own
+then signs into the account holding that address (the email fallback, which
+also rewrites its `oidc_subject`), or creates one with it and redeems its
+invitations. Prefer fixing the OP (*Trust email* on the federation, or the users
+marked verified). It cannot be combined with `OIDC_REQUIRE_EMAIL_VERIFIED=True`:
+the boot is refused.
 
 **Rationale.** AdvisoryHub is admin-provisioned and invitation-based; an
 unverified email is an attacker-controllable identity assertion. Trusting it on
@@ -1516,14 +1534,19 @@ linking, creation, and the email-write.
 
 **Enforced in.**
 - `accounts/auth.py` — `_email_is_verified` (the gate; honors
-  `OIDC_REQUIRE_EMAIL_VERIFIED`), `filter_users_by_claims` (link fallback),
-  `create_user` (refuses on unverified), `_apply_claims` (email-write guard).
+  `OIDC_REQUIRE_EMAIL_VERIFIED` and `OIDC_TRUST_EMAIL`), `filter_users_by_claims`
+  (link fallback), `create_user` (refuses on unverified), `_apply_claims`
+  (email-write guard).
+- `config/settings/_guards.py` — `require_consistent_email_trust`, run by
+  `config/settings/base.py` (refuses `OIDC_TRUST_EMAIL` with
+  `OIDC_REQUIRE_EMAIL_VERIFIED`).
 
 **Violation impact.** An attacker who can obtain an OP token carrying a victim's
 unverified email claims any pending invitation to that address and permanently
-squats the unique `User.email`.
+squats the unique `User.email`, or, when an account already holds that address,
+signs into it through the email fallback.
 
-**Tests.** `accounts/test_email_linking.py`.
+**Tests.** `accounts/test_email_linking.py`, `common/test_prod_settings.py`.
 
 **Related.** [INV-OIDC-1](#inv-oidc-1), [INV-ACCESS-2](#inv-access-2),
 [INV-AUTH-1](#inv-auth-1).

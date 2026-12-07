@@ -55,7 +55,8 @@
         "logoutEndpoint": { "type": "string" },
         "signAlgo": { "type": "string" },
         "groupClaim": { "type": "string" },
-        "adminGroup": { "type": "string" }
+        "adminGroup": { "type": "string" },
+        "trustEmail": { "type": "boolean" }
       }
     },
     "email": {

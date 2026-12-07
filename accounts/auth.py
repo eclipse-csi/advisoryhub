@@ -41,9 +41,18 @@ def _email_is_verified(claims: dict[str, Any]) -> bool:
     stays trusted (e.g. Kanidm, our single trusted IdP, never emits it). Set the
     setting ``True`` for an OP that allows unverified-email signup or federates an
     upstream that forwards ``email`` without re-verification, to reject the absent
-    case too. An *explicit* falsey value (``false``, ``"false"``, ``null``) always
-    blocks, regardless of the setting.
+    case too. An *explicit* falsey value (``false``, ``"false"``, ``null``) blocks,
+    regardless of that setting.
+
+    ``OIDC_TRUST_EMAIL`` is the operator override of INV-OIDC-6: it declares
+    every email the OP sends verified, whatever ``email_verified`` says, for an
+    OP whose addresses are all verified upstream but marked unverified — e.g. a
+    Keycloak realm federating an LDAP directory. Unlike Keycloak's per-provider
+    *Trust email* it covers every account the OP serves, so the invariant's
+    guarantee then rests on the OP letting no account carry an unproven address.
     """
+    if settings.OIDC_TRUST_EMAIL:
+        return True
     if "email_verified" not in claims:
         return not settings.OIDC_REQUIRE_EMAIL_VERIFIED
     verified = claims.get("email_verified")
@@ -69,7 +78,8 @@ class AdvisoryHubOIDCBackend(OIDCAuthenticationBackend):
     def create_user(self, claims: dict[str, Any]) -> User:
         email = claims.get("email")
         # Symmetric with the email fallback in filter_users_by_claims: an
-        # unverified email is never trusted to establish identity (INV-OIDC-6).
+        # unverified email is never trusted to establish identity (INV-OIDC-6),
+        # unless the operator trusts the OP's emails (OIDC_TRUST_EMAIL).
         # Refusing here — rather than creating the row — prevents squatting the
         # unique address and redeeming PendingInvitations addressed to it via
         # _post_login_hooks. SuspiciousOperation is caught by the library's
@@ -111,7 +121,8 @@ class AdvisoryHubOIDCBackend(OIDCAuthenticationBackend):
         user.display_name = claims.get("name") or user.display_name
         user.first_name = claims.get("given_name", "") or user.first_name
         user.last_name = claims.get("family_name", "") or user.last_name
-        # Only an OP-verified email is ever written onto a user (INV-OIDC-6).
+        # Only an OP-verified (or operator-trusted, OIDC_TRUST_EMAIL) email is
+        # ever written onto a user (INV-OIDC-6).
         if not user.email and claims.get("email") and _email_is_verified(claims):
             user.email = claims["email"]
         # First login of a pre-provisioned shadow user (security-team roster

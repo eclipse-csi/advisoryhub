@@ -10,7 +10,7 @@ from pathlib import Path
 
 import environ
 
-from ._guards import INSECURE_SECRET_KEY_DEFAULT
+from ._guards import INSECURE_SECRET_KEY_DEFAULT, require_consistent_email_trust
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -420,11 +420,22 @@ OIDC_GROUP_CLAIM = env("OIDC_GROUP_CLAIM")
 OIDC_ADMIN_GROUP = env("OIDC_ADMIN_GROUP")
 # Trust the OIDC `email` claim to create/link an account (and redeem
 # invitations addressed to it) only when the OP marks it verified — INV-OIDC-6.
-# An *explicit* falsey `email_verified` always blocks; this knob governs the
-# *absent* case. Kanidm (our single trusted OP) omits the claim, so the default
-# keeps account linking working. Set True for an OP that allows unverified-email
-# signup, or that federates an upstream forwarding `email` without re-verification.
+# An *explicit* falsey `email_verified` blocks (short of OIDC_TRUST_EMAIL); this
+# knob governs the *absent* case. Kanidm (our single trusted OP) omits the claim,
+# so the default keeps account linking working. Set True for an OP that allows
+# unverified-email signup, or that federates an upstream forwarding `email`
+# without re-verification.
 OIDC_REQUIRE_EMAIL_VERIFIED = env.bool("OIDC_REQUIRE_EMAIL_VERIFIED", default=False)
+# Operator override of INV-OIDC-6: treat every email the OP sends as verified,
+# even with `email_verified: false`. Unlike Keycloak's per-provider "Trust email"
+# it covers every account the OP serves, so it is only for an OP where none can
+# carry an unproven address (no self-registration, no other identity provider or
+# local account with an unverified address, no self-service email change), e.g.
+# a Keycloak realm federating a verified LDAP directory without "Trust email".
+# The invariant's guarantee then rests on the OP, so prefer fixing the OP.
+# Refused together with OIDC_REQUIRE_EMAIL_VERIFIED.
+OIDC_TRUST_EMAIL = env.bool("OIDC_TRUST_EMAIL", default=False)
+require_consistent_email_trust(require_verified=OIDC_REQUIRE_EMAIL_VERIFIED, trust=OIDC_TRUST_EMAIL)
 
 # ---------------------------------------------------------------------------
 # Celery / Valkey

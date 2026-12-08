@@ -27,7 +27,7 @@
 
 # uv as a static binary copied from its (digest-pinned) distroless image —
 # no pip bootstrap, identical mechanism in every stage.
-FROM ghcr.io/astral-sh/uv:0.13.11@sha256:1ea230654c80de5037be1cee4885211349a1cbae3606d4d69c9bd975783759e1 AS uv-dist
+FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv-dist
 
 # DHI "dev" variant (hardened Debian 13 + bash/apt, runs as root): base of
 # the compose dev stage and of every build stage — uv sync, collectstatic,

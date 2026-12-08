@@ -622,10 +622,11 @@ grafana:
 #     VALKEY_PASSWORD, for the bundled Valkey.
 # All keys live at <secretMount>/<secretPath> (KV v2). CELERY_BROKER_URL,
 # CELERY_RESULT_BACKEND and CACHE_URL are copied only with valkey.enabled:
-# false (the bundled Valkey provides them). Since VSO creates the env Secret
-# after Helm applies the release, the install creates the migrate Job with the
-# release (it starts once the Secret exists) and the app pods wait for the
-# migrations.
+# false (the bundled Valkey provides them). VSO writes the env Secret after
+# Helm applies the release, with a sync marker (ADVISORYHUB_VAULT_SYNCED) that
+# the migrate Job and the app pods wait for: the install, and the upgrade that
+# moves a release to Vault, create the migrate Job with the release, and the
+# app pods wait for the migrations.
 vault:
   # -- Sync the secrets from Vault through the Vault Secrets Operator — see [Secrets from Vault](#secrets-from-vault-vault). Mutually exclusive with `secrets.existingSecret` / `secrets.create`.
   enabled: false
@@ -647,7 +648,7 @@ vault:
     refreshAfter: 30s
   # -- Restart the consuming workloads when VSO writes a changed Secret (rotation without `kubectl rollout restart`).
   rolloutRestart: true
-  # -- Let VSO take over an existing `<fullname>-env`, `<fullname>-keys` or `<release>-valkey-credentials` Secret that Helm does not manage (its `destination.overwrite`): the env Secret left by `secrets.create` (a hook), or one you created yourself and used as `existingSecret`. VSO refuses them otherwise, and the pods keep the stale values. The adopted Secret is then owned by its VaultStaticSecret and deleted with it — back it up first. See [Secrets from Vault](#secrets-from-vault-vault).
+  # -- Let VSO take over an existing `<fullname>-env`, `<fullname>-keys` or `<release>-valkey-credentials` Secret that Helm does not manage (its `destination.overwrite`): the env Secret left by `secrets.create` (a hook), or one you created yourself and used as `existingSecret`. VSO refuses them otherwise: the migrate Job and the new pods then wait for an env Secret that is never synced, and the pods keep the stale key files and Valkey password. The adopted Secret is then owned by its VaultStaticSecret and deleted with it — back it up first. See [Secrets from Vault](#secrets-from-vault-vault).
   adoptExistingSecrets: false
   # -- Source the bundled Valkey's password from Vault (`VALKEY_PASSWORD`) instead of the subchart's generated one — set `valkey.auth.existingSecret: <release>-valkey-credentials` alongside.
   valkeyPassword: true

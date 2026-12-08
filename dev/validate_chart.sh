@@ -7,7 +7,8 @@
 # (dev/kubeconform-schemas/). Pass -i (or set OFFLINE=1) to skip the remote
 # catalog when it is unreachable.
 # Also fails on a value rendered in scientific notation, and checks that a
-# combination the app refuses at startup fails the render (see below).
+# combination the app refuses at startup fails the render, and that with Vault
+# the app pods wait for the env Secret's sync marker (see below).
 # Run by CI's helm job and `mise run helm-validate`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -54,3 +55,36 @@ elif ! grep -q 'oidc.trustEmail and oidc.requireEmailVerified cannot both be tru
   exit 1
 fi
 echo "refused as expected"
+
+# vault.enabled: no app container may start on an env Secret VSO has not synced
+# yet (it would migrate and run with the old DATABASE_URL — the env Secret of
+# secrets.create, taken over by vault.adoptExistingSecrets). The env
+# VaultStaticSecret must template the sync marker, and the migrate Job and the
+# web, worker and beat pods must mount it (advisoryhub.vault.syncVolume).
+echo "=== vault: the app pods and the migrate Job wait for the sync marker ==="
+rendered=$(helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml")
+if ! grep -qx '        ADVISORYHUB_VAULT_SYNCED:' <<<"$rendered"; then
+  echo "ERROR: the env VaultStaticSecret does not template ADVISORYHUB_VAULT_SYNCED" >&2
+  exit 1
+fi
+result=$(awk '
+  function check() {
+    if (!app) return
+    apps++
+    if (refs < 2 || !key) bad = bad " " name
+  }
+  /^---/ { check(); app = 0; refs = 0; key = 0; kind = ""; name = ""; next }
+  /^kind: / { kind = $2 }
+  /^  name: / && name == "" {
+    name = $2
+    app = (kind == "Deployment" || kind == "Job") && name ~ /^advisoryhub-(web|worker|beat|migrate)/
+  }
+  /name: vault-sync$/ { refs++ }
+  /key: ADVISORYHUB_VAULT_SYNCED$/ { key = 1 }
+  END { check(); print apps + 0, bad }' <<<"$rendered")
+read -r apps bad <<<"$result"
+if [[ "$apps" -ne 4 ]] || [[ -n "$bad" ]]; then
+  echo "ERROR: expected the web, worker, beat and migrate pods to mount the sync marker (found $apps; missing in:${bad:- none})" >&2
+  exit 1
+fi
+echo "all $apps wait for it"

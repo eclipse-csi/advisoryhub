@@ -209,10 +209,13 @@ mix. Check the sync with
 Moving an existing release to Vault: VSO refuses to overwrite a Secret it
 did not create and Helm does not manage — the `advisoryhub-env` Secret left
 by `secrets.create` (a hook), or an `advisoryhub-env` / `advisoryhub-keys`
-Secret you created as `existingSecret` — so the pods would keep the old
-values. Back it up, then delete it just before the upgrade, or set
-`vault.adoptExistingSecrets: true` to let VSO take it over (chart README,
-*Secrets from Vault*).
+Secret you created as `existingSecret` — so the migrate Job and the new pods
+would wait for an env Secret VSO never syncs. Back it up, then delete it just
+before the upgrade, or set `vault.adoptExistingSecrets: true` to let VSO take
+it over (chart README, *Secrets from Vault*). Either way the migrations run
+with the `DATABASE_URL` synced from Vault: the upgrade creates the migrate Job
+with the release, and it starts, like the app pods, only once VSO has written
+its sync marker (`ADVISORYHUB_VAULT_SYNCED`) into the env Secret.
 
 ### 2.3 PostgreSQL: external or bundled (dev/eval)
 
@@ -356,9 +359,12 @@ TLS-redirect at the edge is the ingress controller's job; the app's
    yet, and migrations need neither broker nor cache. When the release itself
    creates the database (`postgres.enabled`) or the env Secret
    (`vault.enabled`), neither exists at pre-install: the install (and an
-   upgrade that enables either) creates the Job **with the release** instead
-   (a plain resource), and it waits for the VSO-synced Secret and (bundled)
-   for PostgreSQL to accept connections. Web, worker and beat wait
+   upgrade that enables either — for Vault, one whose env Secret VSO has not
+   synced yet, even if a Secret of that name exists) creates the Job **with
+   the release** instead (a plain resource), and it waits for the
+   VSO-synced Secret (its `ADVISORYHUB_VAULT_SYNCED` marker, which the app
+   pods wait for too) and, when bundled, for PostgreSQL to accept
+   connections. Web, worker and beat wait
    for the schema in their `wait-for-migrations` initContainer
    (`manage.py migrate --check`), so beat cannot fire a task at an empty
    database; `helm install --wait` converges once the Job is done. (A

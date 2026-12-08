@@ -97,6 +97,7 @@ spec:
             - name: prometheus-multiproc
               mountPath: {{ .Values.web.prometheusMultiprocDir.path }}
             {{- include "advisoryhub.keyVolumeMounts" . | nindent 12 }}
+            {{- include "advisoryhub.vault.syncVolumeMount" . | nindent 12 }}
             {{- with .Values.web.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -108,6 +109,7 @@ spec:
           emptyDir:
             sizeLimit: {{ .Values.web.prometheusMultiprocDir.sizeLimit }}
         {{- include "advisoryhub.keyVolumes" . | nindent 8 }}
+        {{- include "advisoryhub.vault.syncVolume" . | nindent 8 }}
         {{- with .Values.web.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

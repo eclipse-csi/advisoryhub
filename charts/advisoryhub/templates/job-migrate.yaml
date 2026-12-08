@@ -5,8 +5,9 @@ Secret (vault.enabled — written by the Vault Secrets Operator from a
 VaultStaticSecret), neither exists before Helm applies the release. The
 install — and an upgrade that enables either (advisoryhub.migrate.withRelease)
 — then renders this Job as a plain release resource, created alongside them:
-it waits for the database (initContainer) / the Secret, migrates, and the app
-pods wait for it in their wait-for-migrations initContainer. Not a
+it waits for the database (initContainer) / the Secret synced by VSO
+(advisoryhub.vault.syncVolume), migrates, and the app pods wait for it in
+their wait-for-migrations initContainer. Not a
 post-install hook: `helm install --wait` only runs those once the pods are
 ready — which they never become before the migrations: a deadlock. Every
 other upgrade is a pre-upgrade hook, as always.
@@ -142,7 +143,9 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "advisoryhub.vault.syncVolumeMount" . | nindent 12 }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "advisoryhub.vault.syncVolume" . | nindent 8 }}
 {{- end }}

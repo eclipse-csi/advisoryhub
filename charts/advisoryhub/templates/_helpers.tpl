@@ -395,17 +395,24 @@ bundled PostgreSQL (postgres.enabled) or the env Secret written by the Vault
 Secrets Operator (vault.enabled). As a hook, the Job would wait for them while
 Helm waits for the hook before creating them: a deadlock. Always so on install
 with either enabled; on upgrade only when the dependency is not there yet (it
-was just enabled), seen through `lookup`. `helm template` renders every
-revision as an install: applying its output is not supported (chart README,
-Upgrades & rollback — a plain Job's pod template is immutable).
+was just enabled), seen through `lookup`. For Vault that is an env Secret
+without VSO's sync marker (advisoryhub.vault.syncMarker): absent, or still the
+one VSO is to take over (vault.adoptExistingSecrets) — as a hook, the Job would
+migrate with that Secret's stale DATABASE_URL before VSO even sees the release.
+`helm template` renders every revision as an install: applying its output is
+not supported (chart README, Upgrades & rollback — a plain Job's pod template
+is immutable).
 */}}
 {{- define "advisoryhub.migrate.withRelease" -}}
 {{- $with := false -}}
 {{- if .Release.IsInstall -}}
 {{- $with = or .Values.postgres.enabled .Values.vault.enabled -}}
 {{- else -}}
-{{- if and .Values.vault.enabled (not (lookup "v1" "Secret" .Release.Namespace (include "advisoryhub.envSecretName" .))) -}}
+{{- if .Values.vault.enabled -}}
+{{- $envSecret := lookup "v1" "Secret" .Release.Namespace (include "advisoryhub.envSecretName" .) -}}
+{{- if not (dig "data" (include "advisoryhub.vault.syncMarker" .) "" $envSecret) -}}
 {{- $with = true -}}
+{{- end -}}
 {{- end -}}
 {{- if and .Values.postgres.enabled (not (lookup "apps/v1" "StatefulSet" .Release.Namespace (include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "postgres")))) -}}
 {{- $with = true -}}
@@ -749,6 +756,46 @@ VALKEY_PASSWORD for the bundled Valkey.
 
 {{- define "advisoryhub.vault.valkeySecretName" -}}
 {{- printf "%s-valkey-credentials" .Release.Name -}}
+{{- end }}
+
+{{/*
+Key VSO adds to the env Secret on every sync (a transformation template, which
+includes/excludes never filter). It tells the Secret VSO has written from one
+it has not written yet: absent, or left by secrets.create or an existingSecret
+of the same name. A constant, not a secret: envFrom exposes it as an env var,
+which the app ignores.
+*/}}
+{{- define "advisoryhub.vault.syncMarker" -}}
+ADVISORYHUB_VAULT_SYNCED
+{{- end }}
+
+{{/*
+With vault.enabled, no container starts before VSO has synced the env Secret:
+on the values of a Secret VSO has not overwritten yet, the migrate Job would
+migrate the old DATABASE_URL's database and the pods run on the old values.
+The migrate Job and the web, worker and beat pods mount the sync marker alone
+from the env Secret. A missing key fails the mount, which the kubelet retries:
+the pod stays ContainerCreating (event FailedMount, "references non-existent
+secret key") until VSO has synced, and its containers then read the synced
+Secret through envFrom. Volume and mount: include both in the same pod.
+*/}}
+{{- define "advisoryhub.vault.syncVolume" -}}
+{{- if .Values.vault.enabled }}
+- name: vault-sync
+  secret:
+    secretName: {{ include "advisoryhub.envSecretName" . }}
+    items:
+      - key: {{ include "advisoryhub.vault.syncMarker" . }}
+        path: synced
+{{- end }}
+{{- end }}
+
+{{- define "advisoryhub.vault.syncVolumeMount" -}}
+{{- if .Values.vault.enabled }}
+- name: vault-sync
+  mountPath: /run/advisoryhub/vault-sync
+  readOnly: true
+{{- end }}
 {{- end }}
 
 {{/*

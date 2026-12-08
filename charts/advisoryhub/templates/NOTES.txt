@@ -91,6 +91,9 @@ Operator. Check the sync with:
 
   kubectl -n {{ .Release.Namespace }} get vaultauth,vaultstaticsecret -l app.kubernetes.io/instance={{ .Release.Name }}
   kubectl -n {{ .Release.Namespace }} describe vaultstaticsecret {{ include "advisoryhub.fullname" . }}-env
+
+Until VSO has synced the env Secret, the migrate Job and the app pods stay
+ContainerCreating (FailedMount: no key {{ include "advisoryhub.vault.syncMarker" . }}).
 {{- end }}
 
 {{- if .Values.migrate.enabled }}

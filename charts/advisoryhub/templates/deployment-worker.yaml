@@ -109,6 +109,7 @@ spec:
             - name: tmp
               mountPath: /tmp
             {{- include "advisoryhub.keyVolumeMounts" . | nindent 12 }}
+            {{- include "advisoryhub.vault.syncVolumeMount" . | nindent 12 }}
             {{- with .Values.worker.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -117,6 +118,7 @@ spec:
           emptyDir:
             sizeLimit: {{ .Values.worker.tmpSizeLimit }}
         {{- include "advisoryhub.keyVolumes" . | nindent 8 }}
+        {{- include "advisoryhub.vault.syncVolume" . | nindent 8 }}
         {{- with .Values.worker.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

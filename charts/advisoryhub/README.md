@@ -252,12 +252,15 @@ the env-var names, verbatim:
   `<fullname>-env` Secret of `secrets.create` (a hook while `migrate.enabled`,
   so Helm leaves it behind), or a Secret you created yourself, used as
   `existingSecret` / `files.existingSecret` and named `<fullname>-env` /
-  `<fullname>-keys`. `kubectl describe vaultstaticsecret` reports it, and
-  the pods keep the old values. Back such a Secret up, then either delete it
-  just before the upgrade (for the env Secret, the migrate Job then waits for
-  the synced one, as on install), or set `vault.adoptExistingSecrets: true`
-  so that VSO overwrites it; it then belongs to its `VaultStaticSecret` and
-  is deleted with it. Nothing to do for the `<fullname>-keys` Secret of
+  `<fullname>-keys`. `kubectl describe vaultstaticsecret` reports it: the
+  upgrade's migrate Job and new pods then wait for an env Secret VSO never
+  syncs, and the pods keep the old key files. Back such a Secret up, then
+  either delete it just before the upgrade, or set
+  `vault.adoptExistingSecrets: true` so that VSO overwrites it; it then
+  belongs to its `VaultStaticSecret` and is deleted with it. Either way the
+  upgrade creates the migrate Job with the release, and it migrates with the
+  values synced from Vault, never with the old Secret's `DATABASE_URL` (see
+  the sync marker below). Nothing to do for the `<fullname>-keys` Secret of
   `secrets.files.create`: a plain release resource, deleted by Helm in that
   upgrade, after which VSO writes its own (VSO also re-creates a Secret it
   owns as soon as it is deleted). An `existingSecret` of another name is left
@@ -267,10 +270,17 @@ the env-var names, verbatim:
 - `vault.rolloutRestart` (default on) makes VSO restart the consuming
   workloads when a secret changes in Vault — rotation without a manual
   `rollout restart`.
-- The env Secret appears only once VSO has synced it, after Helm applied the
-  release: on install the migrate Job is therefore created with the release
-  (it starts once the Secret exists) and the app pods wait for the
-  migrations; pre-upgrade hook afterwards.
+- VSO adds `ADVISORYHUB_VAULT_SYNCED` to the env Secret on every sync: a
+  constant sync marker, not a Vault key, that the app ignores. The migrate
+  Job and the web, worker and beat pods mount that key alone, so none of
+  them starts before VSO has synced the env Secret: they stay
+  `ContainerCreating` meanwhile (event `FailedMount`, "references
+  non-existent secret key"), then read the synced values. As VSO syncs only
+  after Helm applied the release, the migrate Job is created with the
+  release, not as a hook, on install and on the upgrade that moves a release
+  to Vault (an env Secret without the marker, whether absent or not yet
+  taken over), and the app pods wait for the migrations. Later upgrades run
+  it as a pre-upgrade hook.
 - Requires the VSO CRDs (`secrets.hashicorp.com`) in the cluster.
 
 ## The two-Secret contract
@@ -728,7 +738,7 @@ subchart bumps (review-only).
 | vault.secretPath | string | `""` | Path inside the mount, e.g. `advisoryhub/prod`. |
 | vault.operator.refreshAfter | string | `"30s"` | How often VSO re-reads Vault. |
 | vault.rolloutRestart | bool | `true` | Restart the consuming workloads when VSO writes a changed Secret (rotation without `kubectl rollout restart`). |
-| vault.adoptExistingSecrets | bool | `false` | Let VSO take over an existing `<fullname>-env`, `<fullname>-keys` or `<release>-valkey-credentials` Secret that Helm does not manage (its `destination.overwrite`): the env Secret left by `secrets.create` (a hook), or one you created yourself and used as `existingSecret`. VSO refuses them otherwise, and the pods keep the stale values. The adopted Secret is then owned by its VaultStaticSecret and deleted with it — back it up first. See [Secrets from Vault](#secrets-from-vault-vault). |
+| vault.adoptExistingSecrets | bool | `false` | Let VSO take over an existing `<fullname>-env`, `<fullname>-keys` or `<release>-valkey-credentials` Secret that Helm does not manage (its `destination.overwrite`): the env Secret left by `secrets.create` (a hook), or one you created yourself and used as `existingSecret`. VSO refuses them otherwise: the migrate Job and the new pods then wait for an env Secret that is never synced, and the pods keep the stale key files and Valkey password. The adopted Secret is then owned by its VaultStaticSecret and deleted with it — back it up first. See [Secrets from Vault](#secrets-from-vault-vault). |
 | vault.valkeyPassword | bool | `true` | Source the bundled Valkey's password from Vault (`VALKEY_PASSWORD`) instead of the subchart's generated one — set `valkey.auth.existingSecret: <release>-valkey-credentials` alongside. |
 | vault.extraEnvKeys | list | `[]` | Additional env-var names to copy from Vault into the env Secret (any setting of docs/operations/configuration.md). `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` and `CACHE_URL` are dropped while `valkey.enabled`. |
 | web.replicaCount | int | `2` | web (gunicorn) replicas. |

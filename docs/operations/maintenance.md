@@ -72,7 +72,7 @@ and the Helm chart's subcharts — the bundled Valkey, PostgreSQL, Keycloak, Pro
 `charts/advisoryhub/Chart.yaml` and its `Chart.lock` (review-only:
 CI renders and validates the subcharts and installs Valkey and PostgreSQL on kind (chart-e2e), but
 runs neither Keycloak, Prometheus nor Grafana — check their changelogs,
-e.g. for changed defaults such as `maxMemoryPolicy`).
+e.g. for changed security-context or configuration defaults).
 Trigger an on-demand or `dryRun` pass from the Actions tab; re-vendor locally
 with `mise run update-vendor`. See
 [contributing §6](../contributing/README.md#6-code-quality).

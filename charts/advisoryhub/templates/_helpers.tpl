@@ -309,11 +309,11 @@ SENTRY_TRACES_SAMPLE_RATE: {{ .Values.sentry.tracesSampleRate | quote }}
 {{- end }}
 
 {{/*
-Bundled subcharts (cloudpirates valkey / postgres / keycloak). Names mirror the
-subcharts' cloudpirates.name / .fullname / .namespace / selectorLabels so the
-URLs and NetworkPolicies reach their Services and pods. .Values.<chart>
-carries the subchart's defaults coalesced with our overrides.
-Pass (dict "ctx" $ "chart" "valkey").
+Bundled subcharts (the official valkey chart, cloudpirates postgres / keycloak).
+Names mirror the subcharts' name / fullname / selectorLabels helpers (the same
+scheme in both families) so the URLs and NetworkPolicies reach their Services
+and pods. .Values.<chart> carries the subchart's defaults coalesced with our
+overrides. Pass (dict "ctx" $ "chart" "valkey").
 */}}
 {{- define "advisoryhub.sub.name" -}}
 {{- $v := index .ctx.Values .chart -}}
@@ -348,10 +348,12 @@ app.kubernetes.io/name: {{ include "advisoryhub.sub.name" . }}
 app.kubernetes.io/instance: {{ .ctx.Release.Name }}
 {{- end }}
 
-{{/* Container port of the subchart's pods (what NetworkPolicies match). */}}
+{{/* Container port of the subchart's pods (what NetworkPolicies match): the
+cloudpirates charts' service.targetPort / httpTargetPort; the valkey chart
+listens on its service.port. */}}
 {{- define "advisoryhub.sub.targetPort" -}}
 {{- $v := index .ctx.Values .chart -}}
-{{- $v.service.targetPort | default $v.service.httpTargetPort -}}
+{{- $v.service.targetPort | default $v.service.httpTargetPort | default $v.service.port -}}
 {{- end }}
 
 {{- define "advisoryhub.valkey.host" -}}
@@ -363,20 +365,22 @@ app.kubernetes.io/instance: {{ .ctx.Release.Name }}
 {{- .Values.valkey.service.port | default 6379 -}}
 {{- end }}
 
+{{/* Secret holding the password of the `default` ACL user the app connects
+as: valkey.auth.usersExistingSecret (templated, as the subchart does). */}}
 {{- define "advisoryhub.valkey.secretName" -}}
-{{- if .Values.valkey.auth.existingSecret -}}
-{{- tpl .Values.valkey.auth.existingSecret . -}}
-{{- else -}}
-{{- include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "valkey") -}}
-{{- end -}}
+{{- tpl (toString .Values.valkey.auth.usersExistingSecret) . -}}
 {{- end }}
 
+{{/* Its key: aclUsers.default.passwordKey, else the user name (the
+subchart's rule). */}}
 {{- define "advisoryhub.valkey.passwordKey" -}}
-{{- if .Values.valkey.auth.existingSecret -}}
-{{- .Values.valkey.auth.existingSecretPasswordKey -}}
-{{- else -}}
-password
-{{- end -}}
+{{- dig "default" "passwordKey" "" (.Values.valkey.auth.aclUsers | default dict) | default "default" -}}
+{{- end }}
+
+{{/* The password Secret this chart generates (templates/valkey-password-secret.yaml)
+— valkey.auth.usersExistingSecret's default. */}}
+{{- define "advisoryhub.valkey.generatedSecretName" -}}
+{{- printf "%s-valkey-password" .Release.Name -}}
 {{- end }}
 
 {{- define "advisoryhub.postgres.host" -}}
@@ -532,7 +536,7 @@ from configmap.yaml.
 {{- /* The bundled services run in the release namespace: the app reads their
 Secrets there (secretKeyRef — a Secret cannot be referenced across
 namespaces), and the NetworkPolicies select their pods there. */ -}}
-{{- range $chart, $key := dict "valkey" "namespaceOverride" "postgres" "namespaceOverride" "keycloak" "namespaceOverride" "grafana" "namespaceOverride" "prometheus" "forceNamespace" -}}
+{{- range $chart, $key := dict "postgres" "namespaceOverride" "keycloak" "namespaceOverride" "grafana" "namespaceOverride" "prometheus" "forceNamespace" -}}
 {{- $v := index $.Values $chart -}}
 {{- $override := index $v $key -}}
 {{- if and $v.enabled $override (ne (toString $override) $.Release.Namespace) -}}
@@ -546,17 +550,22 @@ INV-OIDC-6): fail the render rather than crash-loop the migrate Job and pods. */
 {{- end -}}
 {{- if .Values.valkey.enabled -}}
 {{- with .Values.valkey -}}
-{{- if ne (toString .config.maxMemoryPolicy) "noeviction" -}}
-{{- fail (printf "valkey.config.maxMemoryPolicy must be noeviction (got %q): an eviction would silently drop Celery broker messages and rate-limit/maintenance keys (architecture.md §6.1)" (toString .config.maxMemoryPolicy)) -}}
+{{- /* Valkey's own default is noeviction; a later directive overrides an
+earlier one, so every maxmemory-policy line of extraConfig must say so. */ -}}
+{{- range regexFindAll "(?mi)^[ \\t]*maxmemory-policy[ \\t]+\\S+" (toString .extraConfig) -1 -}}
+{{- $policy := regexReplaceAll "(?i)^[ \\t]*maxmemory-policy[ \\t]+" . "" | trimAll "\"'" | lower -}}
+{{- if ne $policy "noeviction" -}}
+{{- fail (printf "valkey.extraConfig sets maxmemory-policy %s: it must be noeviction — an eviction would silently drop Celery broker messages and rate-limit/maintenance keys (architecture.md §6.1)" $policy) -}}
+{{- end -}}
 {{- end -}}
 {{- if not .auth.enabled -}}
 {{- fail "valkey.auth.enabled must be true: without AUTH any pod that can reach the broker can read and inject Celery tasks" -}}
 {{- end -}}
-{{- if ne (toString .architecture) "standalone" -}}
-{{- fail "valkey.architecture must be standalone: the app connects with plain redis:// URLs to one endpoint — use valkey.enabled=false and an external Valkey for replication/Sentinel" -}}
+{{- if not .auth.usersExistingSecret -}}
+{{- fail (printf "valkey.auth.usersExistingSecret must name the Secret holding the default user's password, which the app reads too: leave its default (%s, generated by this chart), or name your own Secret" (include "advisoryhub.valkey.generatedSecretName" $)) -}}
 {{- end -}}
-{{- if or .sentinel.enabled .externalReplica.enabled -}}
-{{- fail "valkey.sentinel and valkey.externalReplica are not supported by this chart — use valkey.enabled=false and an external Valkey" -}}
+{{- if or .replica.enabled .sentinel.enabled .haproxy.enabled -}}
+{{- fail "valkey.replica, valkey.sentinel and valkey.haproxy are not supported: the app connects with plain redis:// URLs to one standalone endpoint — use valkey.enabled=false and an external Valkey for replication/Sentinel" -}}
 {{- end -}}
 {{- if .tls.enabled -}}
 {{- fail "valkey.tls.enabled is not wired by this chart (rediss:// + client certificates) — use valkey.enabled=false and put rediss:// URLs in the env Secret" -}}
@@ -634,7 +643,7 @@ is not supported for deploying). With vault.enabled the three keys are never cop
 {{- if and .Values.valkey.enabled .Values.vault.valkeyPassword -}}
 {{- $want := include "advisoryhub.vault.valkeySecretName" . -}}
 {{- if ne (include "advisoryhub.valkey.secretName" .) $want -}}
-{{- fail (printf "vault.valkeyPassword syncs the bundled Valkey's password from Vault (key VALKEY_PASSWORD) into Secret %s — set valkey.auth.existingSecret: %q (or vault.valkeyPassword: false to keep the subchart's generated password)" $want $want) -}}
+{{- fail (printf "vault.valkeyPassword syncs the bundled Valkey's password from Vault (key VALKEY_PASSWORD) into Secret %s — set valkey.auth.usersExistingSecret: %q (or vault.valkeyPassword: false to keep the chart's generated password)" $want $want) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -642,7 +651,7 @@ is not supported for deploying). With vault.enabled the three keys are never cop
 
 {{/*
 Container env for the bundled Valkey (web, worker, beat — NOT the migrate
-hook: at pre-install the subchart's Secret does not exist yet, and
+hook: at pre-install the password Secret does not exist yet, and
 migrations need neither broker nor cache). The password stays in its Secret:
 Kubernetes expands $(VALKEY_PASSWORD) at container start, so neither the
 ConfigMap nor the pod spec carries it. Container env beats envFrom, so these

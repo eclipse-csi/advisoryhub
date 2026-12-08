@@ -31,14 +31,14 @@ annotations:
 # pins the resolved versions); `mise run helm-deps` wraps it. Renovate bumps
 # the pins (.github/renovate.json, helmv3 manager).
 dependencies:
-  # Celery broker (/0), result backend (/1) and cache (/2) — the same
-  # cloudpirates chart the eclipse-csi otterdog chart bundles. The workloads
-  # get their redis:// URLs from it (advisoryhub.valkeyEnv) when it is
-  # enabled (valkey.enabled, off by default: the env Secret then points at an
-  # external Valkey/Redis).
+  # Celery broker (/0), result backend (/1) and cache (/2) — the official
+  # chart of the Valkey project (github.com/valkey-io/valkey-helm). The
+  # workloads get their redis:// URLs from it (advisoryhub.valkeyEnv) when it
+  # is enabled (valkey.enabled, off by default: the env Secret then points at
+  # an external Valkey/Redis).
   - name: valkey
-    version: 0.26.1
-    repository: oci://registry-1.docker.io/cloudpirates
+    version: 1.1.0
+    repository: https://valkey.io/valkey-helm/
     condition: valkey.enabled
   # Dev/eval database (off by default — production uses an external
   # PostgreSQL through DATABASE_URL). The app connects as a non-superuser

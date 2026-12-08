@@ -455,7 +455,7 @@
       }
     },
     "valkey": {
-      "description": "cloudpirates/valkey subchart values — validated by the subchart's own schema; the settings the app depends on are enforced at render time (advisoryhub.validate).",
+      "description": "Official valkey-io/valkey subchart values — validated by the subchart's own schema; the settings the app depends on are enforced at render time (advisoryhub.validate).",
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean" }

@@ -70,13 +70,19 @@ networkPolicy:
 
 valkey:
   enabled: true
-  # `helm template` has no cluster to auto-detect OpenShift from.
-  targetPlatform: openshift
+  # restricted-v2 assigns the UID, GID and fsGroup: drop the subchart's fixed
+  # ones (1000), which the SCC would refuse.
+  podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
+    fsGroup: null
+  securityContext:
+    runAsUser: null
   metrics:
     enabled: true
   auth:
     # Filled by the chart's VaultStaticSecret (vault.valkeyPassword).
-    existingSecret: advisoryhub-valkey-credentials
+    usersExistingSecret: advisoryhub-valkey-credentials
 
 imagePullSecrets:
   - name: ghcr-pull

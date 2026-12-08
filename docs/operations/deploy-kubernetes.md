@@ -5,7 +5,7 @@ The repository ships a production Helm chart at
 application processes — web (gunicorn), Celery worker, Celery beat — from the
 single published image, plus the migration hook, exposure, probes, and the
 optional observability wiring. **It can deploy Valkey** (Celery broker,
-results, cache — the cloudpirates `valkey` subchart, off by default, see
+results, cache — the official `valkey` chart, off by default, see
 §2.1); a bundled PostgreSQL, Keycloak (OIDC provider), Prometheus and
 Grafana exist for dev/eval only (§2.3, §2.4, §7).
 In production PostgreSQL, the OIDC provider, SMTP and the publication Git
@@ -96,22 +96,26 @@ while its `SIMILARITY_LLM_API_KEY` belongs in the env Secret, never in values.
 
 By default the broker, results and cache URLs come from the env Secret
 (an external Valkey/Redis). With `valkey.enabled: true` the chart deploys
-Valkey from the
-[cloudpirates `valkey` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)
-(the subchart the eclipse-csi otterdog chart also bundles) and wires
+a single standalone Valkey from the
+[official `valkey` chart](https://github.com/valkey-io/valkey-helm/tree/main/valkey)
+of the Valkey project and wires
 `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` / `CACHE_URL` into web, worker
 and beat itself — so they stay **out** of the env Secret (the chart's values
-override them anyway). The subchart generates a random password into its own
-Secret (`<release>-valkey`, key `password`) and keeps it across upgrades;
-the app containers read it through a `secretKeyRef`, so it never appears in
-the ConfigMap or the pod spec. To bring your own password, create a Secret
+override them anyway). The app connects as Valkey's `default` ACL user. Its
+password lives in the Secret named by `valkey.auth.usersExistingSecret`,
+which Valkey reads too: by default `<release>-valkey-password` (key
+`password`), which the chart generates and keeps across upgrades. The app
+containers read it through a `secretKeyRef`, so it never appears in the
+ConfigMap or the pod spec. To bring your own password, create a Secret
 (URL-safe characters only — it is embedded in `redis://` URLs) and set
-`valkey.auth.existingSecret` / `valkey.auth.existingSecretPasswordKey`.
+`valkey.auth.usersExistingSecret` and
+`valkey.auth.aclUsers.default.passwordKey`.
 
 The chart enforces what the app relies on and refuses to render otherwise:
-`maxmemory-policy noeviction` (the subchart's own default, `allkeys-lru`,
-would silently drop broker messages), AUTH on, a single `standalone`
-instance, no Sentinel, no TLS. The bundled instance speaks plain `redis://`
+`maxmemory-policy noeviction` (Valkey's default, set in `valkey.extraConfig`
+with `maxmemory`: any other policy there would silently drop broker
+messages), AUTH on, a single standalone instance (no replication, Sentinel or
+HAProxy), no TLS. The bundled instance speaks plain `redis://`
 inside the cluster; turn on `networkPolicy.enabled` so only the release's
 pods can reach it. For TLS (`rediss://`) or HA, keep `valkey.enabled: false`
 and put the three URLs of an external Valkey in the env Secret.
@@ -191,7 +195,7 @@ vault:
 valkey:                    # with the bundled Valkey only
   enabled: true
   auth:
-    existingSecret: advisoryhub-valkey-credentials   # <release>-valkey-credentials
+    usersExistingSecret: advisoryhub-valkey-credentials   # <release>-valkey-credentials
 ```
 
 The chart renders a `VaultAuth` and three `VaultStaticSecret`s: the env
@@ -302,10 +306,10 @@ Notes for OKD:
 
 - Leave `podSecurityContext.runAsUser/runAsGroup/fsGroup` at their `null`
   defaults — the `restricted-v2` SCC assigns them; the image runs as any
-  non-root UID in group 0. The bundled Valkey adapts by itself: the subchart
-  drops its fixed UID/GID/fsGroup when it detects the `route.openshift.io`
-  API (set `valkey.targetPlatform: openshift` to force it, e.g. for an
-  offline `helm template`).
+  non-root UID in group 0. The bundled Valkey does not adapt by itself: set
+  its fixed UID/GID/fsGroup to `null` so the SCC assigns them
+  (`valkey.podSecurityContext.runAsUser`, `.runAsGroup`, `.fsGroup` and
+  `valkey.securityContext.runAsUser`, as in `ci/okd-values.yaml`).
 - The Route uses **edge TLS** with `insecureEdgeTerminationPolicy: Redirect`
   and the router's default certificate (set `route.tls.certificate`/`key` for
   a custom one). The chart sets `USE_X_FORWARDED_PROTO=True`,
@@ -372,7 +376,7 @@ TLS-redirect at the edge is the ingress controller's job; the app's
    the pods are ready.)
 2. Deployments roll: web (RollingUpdate, `maxUnavailable: 0`), worker
    (RollingUpdate, 120 s warm shutdown for in-flight publications), beat
-   (singleton, Recreate). The bundled Valkey StatefulSet comes up alongside
+   (singleton, Recreate). The bundled Valkey Deployment comes up alongside
    them on install; until it is ready, web stays out of rotation
    (`/readyz` probes the broker) and the worker retries the broker
    connection.

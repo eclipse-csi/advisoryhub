@@ -49,7 +49,7 @@
       "automerge": false
     },
     {
-      "description": "Helm subcharts (bundled Valkey/PostgreSQL/Keycloak/Prometheus/Grafana): never auto-merge — CI renders + kubeconform-validates them and installs Valkey/PostgreSQL on kind (chart-e2e.yml), but runs neither Keycloak, Prometheus nor Grafana; review the subchart changelog (security context, config defaults such as maxMemoryPolicy, Keycloak realm-import behaviour) before merging. The parent chart version is left alone: it moves in lockstep with the release (dev/release.sh).",
+      "description": "Helm subcharts (bundled Valkey/PostgreSQL/Keycloak/Prometheus/Grafana): never auto-merge — CI renders + kubeconform-validates them and installs Valkey/PostgreSQL on kind (chart-e2e.yml), but runs neither Keycloak, Prometheus nor Grafana; review the subchart changelog (security context, config defaults such as Valkey's maxmemory-policy, Keycloak realm-import behaviour) before merging. The parent chart version is left alone: it moves in lockstep with the release (dev/release.sh).",
       "matchManagers": ["helmv3"],
       "groupName": "helm subcharts",
       "automerge": false

@@ -833,9 +833,9 @@ Run a worker with `celery -A config worker -l info`. Run beat with
 instance. Run it with `--maxmemory-policy noeviction` (the default) so an eviction
 can never silently drop broker messages or rate-limit/maintenance keys, and in prod
 use `rediss://` (TLS) + AUTH. The Helm chart can bundle that instance (the
-cloudpirates `valkey` subchart, `valkey.enabled`, off by default): it wires the three URLs into
-web/worker/beat from the subchart's Secret and refuses to render without
-`noeviction` and AUTH; it speaks plain `redis://` inside the cluster, so TLS or HA
+official `valkey` chart, `valkey.enabled`, off by default): it wires the three URLs into
+web/worker/beat from the password Secret Valkey's `default` ACL user reads, and refuses
+to render without `noeviction` and AUTH; it speaks plain `redis://` inside the cluster, so TLS or HA
 means disabling it for an external Valkey (`charts/advisoryhub/templates/_helpers.tpl`,
 `advisoryhub.validate` / `advisoryhub.valkeyEnv`). The chart can also bundle a dev/eval
 PostgreSQL (`postgres.enabled`, off by default — production uses an external one); it

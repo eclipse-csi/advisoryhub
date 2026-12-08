@@ -43,24 +43,26 @@ the schema: see their comment in `values.yaml`.
 
 ## Bundled Valkey (`valkey.*`)
 
-The chart depends on the [cloudpirates `valkey`
-chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/valkey)
-(`oci://registry-1.docker.io/cloudpirates`, pinned in `Chart.yaml` /
-`Chart.lock`) — the same one the eclipse-csi otterdog chart bundles. Every
-`valkey.*` value is passed to it; the chart only overrides what AdvisoryHub
-depends on:
+The chart depends on the [official `valkey`
+chart](https://github.com/valkey-io/valkey-helm/tree/main/valkey) of the
+Valkey project (`https://valkey.io/valkey-helm/`, pinned in `Chart.yaml` /
+`Chart.lock`), deployed as a single standalone instance. Every `valkey.*`
+value is passed to it; the chart only overrides what AdvisoryHub depends on:
 
 - **URLs are wired for you.** web, worker and beat get `CELERY_BROKER_URL`
   (`/0`), `CELERY_RESULT_BACKEND` (`/1`) and `CACHE_URL` (`/2`) as container
-  `env` pointing at the subchart's Service. The password stays in the
-  subchart's Secret (random 32-char alphanumeric, generated once and kept
-  across upgrades — or your own via `valkey.auth.existingSecret`): it is read
-  through a `secretKeyRef` and expanded by Kubernetes (`$(VALKEY_PASSWORD)`),
-  so it is never in the ConfigMap or the pod spec. Container `env` beats
-  `envFrom`, so these would win over the same keys in the env Secret: the
-  chart refuses to render while the env Secret still holds
-  `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` or `CACHE_URL`. It checks
-  `secrets.values` with `secrets.create`, and the key names of the
+  `env` pointing at the subchart's Service, as its `default` ACL user. The
+  password stays in the Secret named by `valkey.auth.usersExistingSecret`,
+  which Valkey reads too: by default `<release>-valkey-password`, generated
+  by this chart (random 32-char alphanumeric, kept across upgrades through
+  `lookup` — the subchart generates none), or your own Secret (key
+  `valkey.auth.aclUsers.default.passwordKey`, URL-safe characters only). It is
+  read through a `secretKeyRef` and expanded by Kubernetes
+  (`$(VALKEY_PASSWORD)`), so it is never in the ConfigMap or the pod spec.
+  Container `env` beats `envFrom`, so these would win over the same keys in
+  the env Secret: the chart refuses to render while the env Secret still
+  holds `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` or `CACHE_URL`. It
+  checks `secrets.values` with `secrets.create`, and the key names of the
   `secrets.existingSecret` Secret through `lookup` (helm CLI); with
   `vault.enabled` the three keys are simply not copied from
   Vault. **Switching a release from an external Valkey/Redis to the bundled
@@ -68,29 +70,33 @@ depends on:
   on the old broker are not moved, and the cache (maintenance flag included)
   starts empty.
 - **The migrate hook Job gets no Valkey env**: migrations need neither
-  broker nor cache, and at pre-install the subchart's Secret doesn't exist.
+  broker nor cache, and at pre-install the password Secret doesn't exist.
 - **The password can come from Vault** (`vault.valkeyPassword`) instead of
-  the subchart's generated one: rotated there, the pods restart on it.
+  the chart's generated one: rotated there, Valkey and the pods restart on it.
 - **Its own ServiceAccount, no token** (`valkey.serviceAccount.create`):
   Valkey never talks to the Kubernetes API.
-- **`maxmemory-policy noeviction` is enforced.** The subchart defaults to
-  `allkeys-lru`, which would silently drop broker messages; the chart fails
-  to render with anything but `noeviction`. `maxMemory: 256mb` under a 512Mi
-  limit makes a full Valkey reject writes (visible errors) instead of being
-  OOM-killed.
-- **Render-time refusals**: `valkey.auth.enabled: false`, a non-`standalone`
-  architecture, Sentinel, external replica and TLS. The app speaks plain
-  `redis://` with AUTH to one endpoint; for HA or `rediss://`, disable the
-  subchart and use an external (managed) Valkey. Also refused:
-  `valkey.metrics.enabled` without `networkPolicy.enabled`. The exporter's
-  `/scrape?target=` endpoint authenticates to any target with the Valkey
-  password, so a pod able to reach it could have the password sent to a
-  server it controls; the NetworkPolicy admits only `monitoringPeers`.
+- **`maxmemory-policy noeviction` is enforced.** It is Valkey's default and
+  is set in `valkey.extraConfig` (lines appended to the generated
+  `valkey.conf`); an eviction would silently drop broker messages, so the
+  chart fails to render when `extraConfig` sets any other policy.
+  `maxmemory 256mb` under a 512Mi limit makes a full Valkey reject writes
+  (visible errors) instead of being OOM-killed.
+- **Render-time refusals**: `valkey.auth.enabled: false`, an empty
+  `valkey.auth.usersExistingSecret`, replication, Sentinel, HAProxy and TLS.
+  The app speaks plain `redis://` with AUTH to one endpoint; for HA or
+  `rediss://`, disable the subchart and use an external (managed) Valkey.
+  Also refused: `valkey.metrics.enabled` without `networkPolicy.enabled`. The
+  exporter's `/scrape?target=` endpoint authenticates to any target with the
+  Valkey password, so a pod able to reach it could have the password sent to
+  a server it controls; the NetworkPolicy admits only `monitoringPeers`.
 - **Persistence** is on (1Gi) only to keep queued tasks across a pod
-  restart — Valkey stays ephemeral, nothing in it needs a backup.
-- **OpenShift**: the subchart drops its fixed UID/GID/fsGroup itself when it
-  detects the `route.openshift.io` API (or with `valkey.targetPlatform:
-  openshift`), so `restricted-v2` assigns them.
+  restart (RDB snapshots) — Valkey stays ephemeral, nothing in it needs a
+  backup.
+- **OpenShift**: the subchart runs Valkey with a fixed UID/GID/fsGroup
+  (1000), which `restricted-v2` refuses, and has no OpenShift detection: set
+  them to `null` so the SCC assigns them —
+  `valkey.podSecurityContext.runAsUser`, `.runAsGroup` and `.fsGroup`, and
+  `valkey.securityContext.runAsUser` (as `ci/okd-values.yaml` does).
 - **NetworkPolicy**: with `networkPolicy.enabled`, an ingress policy lets
   only this release's AdvisoryHub pods (and the Valkey pods themselves)
   reach Valkey, plus `monitoringPeers` on the exporter when
@@ -123,7 +129,10 @@ operated server with backups, `DATABASE_URL` in the env Secret / Vault.
   migration.
 - **Not for production**: a single instance, no replication (refused at
   render), no TLS, no backups — the PVC is the only copy.
-- NetworkPolicy, OpenShift and egress behave as for Valkey.
+- NetworkPolicy and egress behave as for Valkey. **OpenShift**: the subchart
+  drops its fixed UID/GID/fsGroup itself when it detects the
+  `route.openshift.io` API (or with `postgres.targetPlatform: openshift`), so
+  `restricted-v2` assigns them.
 
 ## Bundled Keycloak (`keycloak.*`) — dev/eval only
 
@@ -219,7 +228,7 @@ the env-var names, verbatim:
 | `OIDC_RP_CLIENT_ID` | unless `oidc.clientId` is set in the values (it is not secret) | env |
 | `OIDC_RP_CLIENT_SECRET` | always, unless `keycloak.enabled` (dev/eval: generated) | env |
 | `DATABASE_URL` | unless `postgres.enabled` (dev/eval) | env |
-| `VALKEY_PASSWORD` | `valkey.enabled` and `vault.valkeyPassword` (default) — URL-safe characters only (it is embedded in `redis://` URLs); set `valkey.auth.existingSecret: <release>-valkey-credentials` | `<release>-valkey-credentials` |
+| `VALKEY_PASSWORD` | `valkey.enabled` and `vault.valkeyPassword` (default) — URL-safe characters only (it is embedded in `redis://` URLs); set `valkey.auth.usersExistingSecret: <release>-valkey-credentials` | `<release>-valkey-credentials` |
 | `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | unless `valkey.enabled` — never copied with the bundled Valkey on, even through `vault.extraEnvKeys` | env |
 | `PUB_REPO_SSH_KEY` | `pubRepo.auth: ssh` (default) — the whole private key, line breaks kept | key files, `pub-repo-ssh-key` |
 | `PUB_REPO_TOKEN` | `pubRepo.auth: token` | env |

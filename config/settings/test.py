@@ -20,6 +20,8 @@ os.environ.setdefault("OIDC_OP_AUTHORIZATION_ENDPOINT", "https://oidc.test/auth"
 os.environ.setdefault("OIDC_OP_TOKEN_ENDPOINT", "https://oidc.test/token")
 os.environ.setdefault("OIDC_OP_USER_ENDPOINT", "https://oidc.test/userinfo")
 os.environ.setdefault("OIDC_OP_JWKS_ENDPOINT", "https://oidc.test/jwks")
+# The provider origin in the CSP form-action; only the header depends on it.
+os.environ.setdefault("CSP_FORM_ACTION_EXTRA_SOURCES", "https://oidc.test")
 os.environ.setdefault("DJANGO_SECRET_KEY", "test-secret-key")
 
 from .base import *  # noqa: F403

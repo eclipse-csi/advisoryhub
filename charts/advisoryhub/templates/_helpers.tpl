@@ -175,6 +175,9 @@ OIDC_OP_JWKS_ENDPOINT: {{ .jwksEndpoint | quote }}
 {{- if .logoutEndpoint }}
 OIDC_OP_LOGOUT_ENDPOINT: {{ .logoutEndpoint | quote }}
 {{- end }}
+{{- if .formActionSources }}
+CSP_FORM_ACTION_EXTRA_SOURCES: {{ join "," .formActionSources | quote }}
+{{- end }}
 OIDC_RP_SIGN_ALGO: {{ .signAlgo | quote }}
 OIDC_GROUP_CLAIM: {{ .groupClaim | quote }}
 OIDC_ADMIN_GROUP: {{ .adminGroup | quote }}

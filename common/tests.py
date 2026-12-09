@@ -4,6 +4,7 @@ import json
 import re
 
 import pytest
+from django.conf import settings
 from django.test import override_settings
 from django.urls import reverse
 
@@ -273,6 +274,21 @@ def test_csp_header_and_nonce_match(client, setup):
     assert match, f"no nonce in CSP header: {csp!r}"
     nonce = match.group(1)
     assert f'nonce="{nonce}"'.encode() in r.content
+
+
+@pytest.mark.django_db
+def test_csp_form_action_is_self_plus_the_configured_sources(client):
+    """Chromium and WebKit apply form-action to the redirects after a form POST,
+    so the OIDC provider's origin must be listed for sign-out, step-up and
+    re-login to reach it. The sources come from CSP_FORM_ACTION_EXTRA_SOURCES
+    verbatim; nothing is derived from the OIDC endpoints."""
+    assert settings.CSP_FORM_ACTION_EXTRA_SOURCES == ["https://oidc.test"]
+    r = client.get(reverse("healthz"))
+    csp = r.headers.get("Content-Security-Policy") or r.headers.get(
+        "Content-Security-Policy-Report-Only", ""
+    )
+    directives = [d.strip() for d in csp.split(";")]
+    assert "form-action 'self' https://oidc.test" in directives
 
 
 @pytest.mark.django_db

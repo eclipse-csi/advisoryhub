@@ -33,6 +33,37 @@ def require_production_secret_key(secret_key: str) -> None:
         )
 
 
+_FORM_ACTION_SOURCE_SCHEMES = ("https://", "http://")
+_FORM_ACTION_SOURCE_FORBIDDEN = frozenset(";,'\"")
+
+
+def require_valid_form_action_sources(sources: list[str]) -> list[str]:
+    """Refuse a ``CSP_FORM_ACTION_EXTRA_SOURCES`` entry that could corrupt the CSP.
+
+    The entries go into the ``form-action`` directive verbatim, so this is a
+    syntax guard against header injection, not a host parser: an entry must be
+    an ``http(s)://`` host-source and must not contain whitespace or a
+    character that ends a source or a directive (``;``, ``,``, quotes).
+    Anything else (underscore or IPv6 hosts, a port, a ``*.`` wildcard) is the
+    operator's to get right. A bad entry would otherwise yield a policy the
+    browser half-ignores, which only shows as a blocked sign-out: fail the boot
+    instead.
+    """
+    for source in sources:
+        scheme = next((s for s in _FORM_ACTION_SOURCE_SCHEMES if source.startswith(s)), None)
+        if (
+            scheme is None
+            or len(source) == len(scheme)
+            or any(c.isspace() or c in _FORM_ACTION_SOURCE_FORBIDDEN for c in source)
+        ):
+            raise ImproperlyConfigured(
+                f"CSP_FORM_ACTION_EXTRA_SOURCES entry {source!r} is not a valid CSP "
+                "host-source: expected a comma-separated list of origins such as "
+                "https://idp.example.org, without whitespace, quotes, ';' or ','."
+            )
+    return sources
+
+
 def require_consistent_email_trust(*, require_verified: bool, trust: bool) -> None:
     """Refuse ``OIDC_TRUST_EMAIL`` together with ``OIDC_REQUIRE_EMAIL_VERIFIED``.
 

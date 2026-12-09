@@ -149,6 +149,10 @@ Most hardening is on by default in `prod.py` / `base.py`; verify and complete:
 - [ ] **CSP** is a nonce-based `script-src 'strict-dynamic'` policy, **enforced** by
       default; use `CSP_REPORT_ONLY=True` (+ optional `CSP_REPORT_URI`) only to
       diagnose a new violation.
+- [ ] `CSP_FORM_ACTION_EXTRA_SOURCES` lists the OIDC provider's origin (and any
+      origin it redirects on to); otherwise Chromium and WebKit block sign-out,
+      step-up and re-login after a form submission. `check --deploy` warns
+      (`accounts.W001`) when it is empty.
 - [ ] `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and a restrictive
       `Permissions-Policy` are emitted automatically.
 - [ ] `TRUSTED_PROXY_COUNT` matches your proxy depth (§2).

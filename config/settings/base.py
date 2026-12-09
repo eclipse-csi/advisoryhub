@@ -10,7 +10,11 @@ from pathlib import Path
 
 import environ
 
-from ._guards import INSECURE_SECRET_KEY_DEFAULT, require_consistent_email_trust
+from ._guards import (
+    INSECURE_SECRET_KEY_DEFAULT,
+    require_consistent_email_trust,
+    require_valid_form_action_sources,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -707,6 +711,19 @@ from csp.constants import NONCE, NONE, REPORT_SAMPLE, SELF, STRICT_DYNAMIC  # no
 CSP_REPORT_ONLY = env.bool("CSP_REPORT_ONLY", default=False)
 _CSP_REPORT_URI = env.str("CSP_REPORT_URI", default="")
 
+# Chromium and WebKit apply form-action to every redirect that follows a form
+# POST, not only to the form's own target (Firefox does not; w3c/webappsec-csp#8).
+# Four chains leave this origin for the OIDC provider that way: sign-out (POST
+# /oidc/logout/ -> end-session endpoint), step-up (gated POST -> /oidc/step-up/
+# -> authorization endpoint), a POST on an expired session (-> /oidc/authenticate/
+# -> provider) and a POST whose follow-up GET hits SessionRefresh. With 'self'
+# alone the browser blocks them all. List here every origin the provider
+# redirects through (comma-separated, e.g. https://idp.example.org); the
+# entries are used verbatim, never derived from the OIDC_OP_* endpoints.
+CSP_FORM_ACTION_EXTRA_SOURCES: list[str] = require_valid_form_action_sources(
+    [s.strip() for s in env.list("CSP_FORM_ACTION_EXTRA_SOURCES", default=[]) if s.strip()]
+)
+
 _CSP_DIRECTIVES: dict = {
     "default-src": [SELF],
     "script-src": [SELF, NONCE, STRICT_DYNAMIC, REPORT_SAMPLE],
@@ -714,7 +731,7 @@ _CSP_DIRECTIVES: dict = {
     "img-src": [SELF, "data:"],
     "font-src": [SELF],
     "connect-src": [SELF],
-    "form-action": [SELF],
+    "form-action": [SELF, *CSP_FORM_ACTION_EXTRA_SOURCES],
     "base-uri": [NONE],
     "object-src": [NONE],
     "frame-ancestors": [NONE],

@@ -59,6 +59,15 @@ live SSO session at the provider the next protected page silently re-authenticat
 (`STEP_UP_REQUIRED`, within `STEP_UP_MAX_AGE_SECONDS`). The provider must honour
 the re-prompt; otherwise users can't publish.
 
+**CSP `form-action`.** Set `CSP_FORM_ACTION_EXTRA_SOURCES` to the provider's
+origin (for example `https://idp.example.org`). Sign-out, step-up and a re-login
+after a form submission all redirect the browser to the provider *after a form
+POST*, and Chromium and WebKit apply the CSP `form-action` to those redirects:
+with `'self'` alone they block the navigation, and nothing fails on the server.
+If the provider redirects on to another origin (an upstream identity provider, a
+separate logout host), list that origin too. Firefox does not enforce this, so
+test in a Chromium-based browser.
+
 > **Worked example (dev).** `dev/kanidm/setup.sh` registers the `advisoryhub`
 > client against the bundled Kanidm with exactly the redirect URIs above, creates
 > the `advisoryhub-security` admin group and two project-team groups, and writes the

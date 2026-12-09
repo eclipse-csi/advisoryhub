@@ -81,6 +81,12 @@ oidc:
   userEndpoint: ""
   jwksEndpoint: ""
   logoutEndpoint: ""
+  # CSP_FORM_ACTION_EXTRA_SOURCES: origins added to the CSP form-action next
+  # to 'self', e.g. [https://idp.example.org]. List the provider's origin and
+  # any origin it redirects on to: Chromium and WebKit apply form-action to
+  # the redirects after a form POST, so sign-out, step-up and re-login are
+  # blocked without it. The app refuses to boot on a malformed entry.
+  formActionSources: []
   signAlgo: RS256
   groupClaim: groups
   adminGroup: advisoryhub-security

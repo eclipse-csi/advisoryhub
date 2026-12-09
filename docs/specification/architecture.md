@@ -213,7 +213,9 @@ prod), `OIDC_GROUP_CLAIM`, `OIDC_ADMIN_GROUP`,
 False — operator override: trust every email the OP sends, even marked
 unverified; excludes the previous one; INV-OIDC-6). RP-initiated logout
 uses `accounts.auth.provider_logout`; `OIDC_STORE_ID_TOKEN=True` so
-the logout request can include `id_token_hint`.
+the logout request can include `id_token_hint`. The provider's origin
+must be listed in `CSP_FORM_ACTION_EXTRA_SOURCES` (§7.3, Security headers
+/ CSP) for the browser to follow the sign-out and step-up redirects.
 
 ### 3.7 Step-up authentication
 
@@ -1135,7 +1137,20 @@ nonce-based `script-src 'strict-dynamic'` policy (plus `style-src 'self'` with n
 `'unsafe-inline'`, so no inline styles — htmx's indicator-`<style>` injection is
 disabled via `htmx.config.includeIndicatorStyles = false`) and a fixed
 `Permissions-Policy` are emitted by django-csp +
-`common.middleware.PermissionsPolicyMiddleware` (not env-tunable).
+`common.middleware.PermissionsPolicyMiddleware` (not env-tunable), with one
+exception: `CSP_FORM_ACTION_EXTRA_SOURCES` (default empty) lists origins added
+to `form-action` next to `'self'`. Chromium and WebKit apply `form-action` to
+every redirect that follows a form POST, and four chains leave the application
+for the OIDC provider that way: sign-out (`POST /oidc/logout/` → end-session
+endpoint), step-up (gated POST → `/oidc/step-up/` → authorization endpoint), a
+POST on an expired session (→ `/oidc/authenticate/` → provider) and a POST whose
+follow-up GET is redirected by `SessionRefresh`. The operator lists the
+provider's origin(s) explicitly; the entries are used verbatim and are never
+derived from the `OIDC_OP_*` endpoints. `config.settings._guards.
+require_valid_form_action_sources` fails the boot on an entry that could corrupt
+the header (no `http(s)://` scheme, whitespace, quotes, `;`, `,`), and the
+deploy check `accounts.W001` (`accounts/checks.py`) warns when an OIDC provider
+is configured and the list is empty.
 
 **Readiness probes.** `READYZ_INCLUDE_PUB_REPO` (default False — `git ls-remote`
 the pub repo) and `READYZ_INCLUDE_BROKER` (default False — probe the Celery broker)

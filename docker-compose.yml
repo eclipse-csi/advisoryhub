@@ -59,6 +59,10 @@ x-django-env: &django-env
   # end the kanidm session in dev, sign out in the kanidm UI directly (or use a
   # private window). In prod, set this to the real OP's OIDC end_session_endpoint.
   OIDC_OP_LOGOUT_ENDPOINT: ""
+  # The browser-facing kanidm origin, allowed in the CSP form-action: Chromium
+  # and WebKit apply that directive to the redirects after a form POST, so a
+  # step-up or re-login started by a form would otherwise be blocked.
+  CSP_FORM_ACTION_EXTRA_SOURCES: https://localhost:8443
   OIDC_RP_SIGN_ALGO: ES256
   OIDC_VERIFY_SSL: "False"           # self-signed kanidm cert in dev
   OIDC_GROUP_CLAIM: groups

@@ -70,11 +70,11 @@ end-to-end setup. All endpoints come from your provider's discovery document.
 |---|---|---|
 | `OIDC_RP_CLIENT_ID` | *(empty)* | **Required.** Confidential-client id for this environment. |
 | `OIDC_RP_CLIENT_SECRET` | *(empty)* | **Secret. Required.** |
-| `OIDC_OP_AUTHORIZATION_ENDPOINT` | *(empty)* | **Required.** Browser-facing authorize URL. |
+| `OIDC_OP_AUTHORIZATION_ENDPOINT` | *(empty)* | **Required.** Browser-facing authorize URL. List its origin in `CSP_FORM_ACTION_EXTRA_SOURCES` (§15). |
 | `OIDC_OP_TOKEN_ENDPOINT` | *(empty)* | **Required.** Server-to-server token exchange. |
 | `OIDC_OP_USER_ENDPOINT` | *(empty)* | **Required.** Userinfo endpoint. |
 | `OIDC_OP_JWKS_ENDPOINT` | *(empty)* | **Required.** Signing-key (JWKS) endpoint. |
-| `OIDC_OP_LOGOUT_ENDPOINT` | *(empty)* | Optional. The OP `end_session_endpoint` for RP-initiated logout; empty falls back to local-only logout. |
+| `OIDC_OP_LOGOUT_ENDPOINT` | *(empty)* | Optional. The OP `end_session_endpoint` for RP-initiated logout; empty falls back to local-only logout. List its origin in `CSP_FORM_ACTION_EXTRA_SOURCES` (§15). |
 | `OIDC_RP_SIGN_ALGO` | `RS256` | ID-token signature algorithm (dev Kanidm uses `ES256`). |
 | `OIDC_VERIFY_SSL` | `True` | Keep `True` in prod; dev sets `False` for Kanidm's self-signed cert. |
 | `OIDC_USE_PKCE` † | `True` | PKCE (`S256`); most modern providers require it. |
@@ -221,6 +221,7 @@ See [observability.md](./observability.md).
 |---|---|---|
 | `CSP_REPORT_ONLY` | `False` | CSP is **enforced** by default; set `True` for Report-Only while diagnosing a new violation. |
 | `CSP_REPORT_URI` | *(empty)* | Optional collector URL for the `report-uri` directive. |
+| `CSP_FORM_ACTION_EXTRA_SOURCES` | *(empty)* | Comma-separated origins added to the CSP `form-action` next to `'self'`, used verbatim (e.g. `https://idp.example.org`). **Set it to the OIDC provider's origin**, plus any origin the provider redirects on to. Chromium and WebKit apply `form-action` to the redirects after a form POST, so without it sign-out, step-up and re-login after a form submission are blocked in the browser. A malformed entry (no `http(s)://`, whitespace, quotes, `;`) fails the boot; `check --deploy` warns (`accounts.W001`) when it is empty. |
 | `RATELIMIT_ENABLE` | `True` | Master rate-limit switch (dev/test set `False`). |
 | `READYZ_INCLUDE_BROKER` | `False` | Add a Celery-broker probe to `/readyz`. |
 | `READYZ_INCLUDE_PUB_REPO` | `False` | Add a `git ls-remote` of the publication repo to `/readyz`. |
@@ -229,4 +230,4 @@ See [observability.md](./observability.md).
 
 > Security headers (`__Host-` cookies, HSTS, SSL redirect, `X-Frame-Options`,
 > nonce CSP, Permissions-Policy) are set in code (`base.py` / `prod.py`), not via
-> env vars — see [running-in-production.md §6](./running-in-production.md#6-security-hardening-checklist).
+> env vars (the one tunable part of the policy is `CSP_FORM_ACTION_EXTRA_SOURCES` above) — see [running-in-production.md §6](./running-in-production.md#6-security-hardening-checklist).

@@ -10,4 +10,5 @@ class AccountsConfig(AppConfig):
         # effects — the standard Django idiom, mirroring advisories/apps.py.
         # Login / step-up auditing is registered separately via
         # accounts.step_up (imported by config.urls).
-        from . import signals  # noqa: F401
+        # The deployment system checks register the same way.
+        from . import checks, signals  # noqa: F401

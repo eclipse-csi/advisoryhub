@@ -53,6 +53,7 @@
         "userEndpoint": { "type": "string" },
         "jwksEndpoint": { "type": "string" },
         "logoutEndpoint": { "type": "string" },
+        "formActionSources": { "type": "array", "items": { "type": "string" } },
         "signAlgo": { "type": "string" },
         "groupClaim": { "type": "string" },
         "adminGroup": { "type": "string" },

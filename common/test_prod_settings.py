@@ -27,6 +27,7 @@ from config.settings._guards import (
     INSECURE_SECRET_KEY_DEFAULT,
     require_consistent_email_trust,
     require_production_secret_key,
+    require_valid_form_action_sources,
 )
 
 
@@ -56,6 +57,44 @@ def test_accepts_consistent_email_trust(require_verified: bool, trust: bool):
     require_consistent_email_trust(require_verified=require_verified, trust=trust)
 
 
+# --- CSP form-action sources: base.py runs this guard in every environment ---
+
+
+def test_accepts_form_action_sources_verbatim():
+    # A syntax guard, not a host parser: hosts a stricter pattern would refuse
+    # (underscore, IPv6 literal, trailing dot, wildcard) pass through unchanged.
+    sources = [
+        "https://idp.example.org",
+        "https://my_idp:8080",
+        "https://[2001:db8::1]:8443",
+        "https://idp.example.org.",
+        "https://*.example.org",
+        "http://localhost:8443",
+    ]
+    assert require_valid_form_action_sources(sources) == sources
+    assert require_valid_form_action_sources([]) == []
+
+
+@pytest.mark.parametrize(
+    "bad_source",
+    [
+        "idp.example.org",  # no scheme
+        "https://",  # no host
+        "https:",  # scheme-source: would allow every https origin
+        "*",
+        "'unsafe-inline'",
+        "https://a.example; script-src *",  # directive injection
+        "https://a.example;script-src",
+        "https://a.example https://b.example",  # two sources in one entry
+        "https://a.example\thttps://b.example",
+        'https://a.example"',
+    ],
+)
+def test_rejects_malformed_form_action_source(bad_source: str):
+    with pytest.raises(ImproperlyConfigured, match="CSP_FORM_ACTION_EXTRA_SOURCES"):
+        require_valid_form_action_sources(["https://ok.example", bad_source])
+
+
 def _boot_settings(**env: str) -> subprocess.CompletedProcess[str]:
     """Import ``config.settings.test`` (hence ``base``) in a fresh interpreter."""
     return subprocess.run(
@@ -79,3 +118,17 @@ def test_base_settings_refuse_trust_email_with_require_email_verified():
     assert refused.returncode != 0
     assert "ImproperlyConfigured" in refused.stderr
     assert "OIDC_TRUST_EMAIL" in refused.stderr
+
+
+def test_base_settings_refuse_malformed_form_action_source():
+    # Same shape as above: accepted first, then the refusal. A ";" would
+    # otherwise end the form-action directive and start an injected one.
+    accepted = _boot_settings(
+        CSP_FORM_ACTION_EXTRA_SOURCES="https://idp.example.org, https://login.example.org"
+    )
+    assert accepted.returncode == 0, accepted.stderr
+
+    refused = _boot_settings(CSP_FORM_ACTION_EXTRA_SOURCES="https://idp.example.org; script-src *")
+    assert refused.returncode != 0
+    assert "ImproperlyConfigured" in refused.stderr
+    assert "CSP_FORM_ACTION_EXTRA_SOURCES" in refused.stderr

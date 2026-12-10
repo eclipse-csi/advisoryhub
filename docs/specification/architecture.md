@@ -1088,7 +1088,7 @@ docker compose exec web python manage.py migrate
 docker compose exec web python manage.py seed_demo --with-publish-repo /tmp/advisoryhub-pub.git
 ```
 
-Demo login: `alice@example.org` / `correcthorsebatterystaple`
+Demo login: `alice` / `correcthorsebatterystaple`
 (created by `dev/kanidm/setup.sh` to match `seed_demo`).
 
 ### 7.3 Environment variable inventory

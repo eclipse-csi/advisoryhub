@@ -29,7 +29,7 @@ docker compose exec web python manage.py migrate
 docker compose exec web python manage.py seed_demo --with-publish-repo /tmp/advisoryhub-pub.git
 ```
 
-Sign in at `http://localhost:8000/` as **`alice@example.org`** /
+Sign in at `http://localhost:8000/` as **`alice`** /
 **`correcthorsebatterystaple`** (created by the bootstrap script to match
 `seed_demo`). The bootstrap also creates the admin user `eclipse-admin`
 (email `admin@example.org`) and the groups `advisoryhub-security`,

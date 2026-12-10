@@ -33,12 +33,17 @@ All four demo users get the password **`correcthorsebatterystaple`** by default.
 mirror what `python manage.py seed_demo` creates on the Django side, so
 the OIDC group claim flows naturally into Django group membership.
 
-| SPN | Group | What they can do |
-| --- | --- | --- |
-| `eclipse-admin@example.org` | `advisoryhub-security` | Global admin/security team |
-| `alice@example.org` | `demo-lantern-security` | Demo Lantern security team member |
-| `bob@example.org` | `demo-marigold-security` | Demo Marigold security team member |
-| `carol@example.org` | (none) | Outsider — sees only published advisories |
+Sign in with the **username** (or the SPN `<username>@localhost` — the
+Kanidm domain is `localhost`). Kanidm does not accept the email address at
+the username prompt; the email only links the account to the Django user
+`seed_demo` creates.
+
+| Username | Email | Group | What they can do |
+| --- | --- | --- | --- |
+| `eclipse-admin` | `admin@example.org` | `advisoryhub-security` | Global admin/security team |
+| `alice` | `alice@example.org` | `demo-lantern-security` | Demo Lantern security team member |
+| `bob` | `bob@example.org` | `demo-marigold-security` | Demo Marigold security team member |
+| `carol` | `carol@example.org` | (none) | Outsider — sees only published advisories |
 
 To change passwords, re-run `setup.sh` with `DEMO_PW` set — it idempotently
 re-applies the same password to every demo user via the kanidm credential-

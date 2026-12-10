@@ -233,7 +233,7 @@ TOOLS_SCRIPT='
     # loop on the OIDC callback.
     $KANIDM -D idm_admin person update "$spn" -m "$mail" >/dev/null 2>&1 || true
   }
-  # SPN → email mapping must match dashboard/management/commands/seed_demo.py.
+  # SPN → email mapping must match admin_console/management/commands/seed_demo.py.
   seed_user eclipse-admin Eclipse-Security-Admin admin@example.org
   seed_user alice         Alice-Doe              alice@example.org
   seed_user bob           Bob-Smith              bob@example.org

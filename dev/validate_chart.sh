@@ -6,9 +6,10 @@
 # validated against a vendored schema generated from openshift/api's CRD
 # (dev/kubeconform-schemas/). Pass -i (or set OFFLINE=1) to skip the remote
 # catalog when it is unreachable.
-# Also fails on a value rendered in scientific notation, and checks that a
-# combination the app refuses at startup fails the render, and that with Vault
-# the app pods wait for the env Secret's sync marker (see below).
+# Also fails on a value rendered in scientific notation, checks that a
+# combination the app refuses at startup and a bundled-Valkey setting the app
+# cannot work with both fail the render, and that with Vault the app pods wait
+# for the env Secret's sync marker (see below).
 # Run by CI's helm job and `mise run helm-validate`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -55,6 +56,47 @@ elif ! grep -q 'oidc.trustEmail and oidc.requireEmailVerified cannot both be tru
   exit 1
 fi
 echo "refused as expected"
+
+# The bundled Valkey must keep what the app relies on (architecture.md §6.1):
+# noeviction, a maxmemory below the memory limit, a password for every user.
+# Each case is a values file (--set would mangle the newlines and quotes).
+valkey_refused() {
+  local name="$1" expected="$2" values="$3" out
+  echo "=== refused: bundled Valkey with ${name} ==="
+  if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/install-values.yaml" -f - <<<"$values" 2>&1); then
+    echo "ERROR: bundled Valkey with ${name} rendered" >&2
+    exit 1
+  elif ! grep -qF "$expected" <<<"$out"; then
+    echo "ERROR: the render failed for another reason:" >&2
+    echo "$out" >&2
+    exit 1
+  fi
+  echo "refused as expected"
+}
+valkey_refused "maxmemory-policy allkeys-lru" "sets maxmemory-policy allkeys-lru" '
+valkey:
+  extraConfig: |
+    maxmemory 256mb
+    MAXMEMORY-POLICY "allkeys-lru"'
+valkey_refused "no maxmemory" "valkey.extraConfig must set maxmemory" '
+valkey:
+  extraConfig: |
+    appendonly yes'
+valkey_refused "maxmemory 0" "sets maxmemory 0" '
+valkey:
+  extraConfig: |
+    maxmemory 0
+    maxmemory-policy noeviction'
+valkey_refused "a nopass user" "permissions grants nopass" '
+valkey:
+  auth:
+    aclUsers:
+      default:
+        permissions: "nopass ~* &* +@all"'
+valkey_refused "nopass in aclConfig" "valkey.auth.aclConfig grants nopass" '
+valkey:
+  auth:
+    aclConfig: "user monitor on nopass +info"'
 
 # vault.enabled: no app container may start on an env Secret VSO has not synced
 # yet (it would migrate and run with the old DATABASE_URL — the env Secret of

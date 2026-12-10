@@ -20,5 +20,5 @@ for url in $(awk '$1 == "repository:" && $2 ~ /^https?:\/\// { print $2 }' "$cha
     *"\"$url\""* | *"\"$url/\""*) continue ;;
   esac
   host="${url#*://}"
-  helm repo add "${host%%.*}" "$url" # prometheus-community, grafana-community
+  helm repo add "${host%%.*}" "$url" # valkey, prometheus-community, grafana-community
 done

@@ -835,7 +835,8 @@ can never silently drop broker messages or rate-limit/maintenance keys, and in p
 use `rediss://` (TLS) + AUTH. The Helm chart can bundle that instance (the
 official `valkey` chart, `valkey.enabled`, off by default): it wires the three URLs into
 web/worker/beat from the password Secret Valkey's `default` ACL user reads, and refuses
-to render without `noeviction` and AUTH; it speaks plain `redis://` inside the cluster, so TLS or HA
+to render values that set another eviction policy, no `maxmemory`, AUTH off or a `nopass`
+user (a check of the values as written, not of what an operator injects on purpose); it speaks plain `redis://` inside the cluster, so TLS or HA
 means disabling it for an external Valkey (`charts/advisoryhub/templates/_helpers.tpl`,
 `advisoryhub.validate` / `advisoryhub.valkeyEnv`). The chart can also bundle a dev/eval
 PostgreSQL (`postgres.enabled`, off by default — production uses an external one); it

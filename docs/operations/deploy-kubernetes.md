@@ -111,11 +111,14 @@ ConfigMap or the pod spec. To bring your own password, create a Secret
 `valkey.auth.usersExistingSecret` and
 `valkey.auth.aclUsers.default.passwordKey`.
 
-The chart enforces what the app relies on and refuses to render otherwise:
-`maxmemory-policy noeviction` (Valkey's default, set in `valkey.extraConfig`
-with `maxmemory`: any other policy there would silently drop broker
-messages), AUTH on, a single standalone instance (no replication, Sentinel or
-HAProxy), no TLS. The bundled instance speaks plain `redis://`
+The chart checks the values the app relies on and refuses to render
+otherwise: `maxmemory-policy noeviction` (Valkey's default) and a non-zero
+`maxmemory`, both in `valkey.extraConfig` — overriding it replaces both
+lines, keep them; any other policy would silently drop broker messages —
+AUTH on with no `nopass` ACL, a single standalone instance (no replication,
+Sentinel or HAProxy), no TLS. These checks catch a wrong value, not a
+deliberate bypass (a templated `extraConfig`, an `include`d file, `CONFIG
+SET` at runtime). The bundled instance speaks plain `redis://`
 inside the cluster; turn on `networkPolicy.enabled` so only the release's
 pods can reach it. For TLS (`rediss://`) or HA, keep `valkey.enabled: false`
 and put the three URLs of an external Valkey in the env Secret.
@@ -219,7 +222,10 @@ before the upgrade, or set `vault.adoptExistingSecrets: true` to let VSO take
 it over (chart README, *Secrets from Vault*). Either way the migrations run
 with the `DATABASE_URL` synced from Vault: the upgrade creates the migrate Job
 with the release, and it starts, like the app pods, only once VSO has written
-its sync marker (`ADVISORYHUB_VAULT_SYNCED`) into the env Secret.
+its sync marker (`ADVISORYHUB_VAULT_SYNCED`) into the env Secret. The chart
+tells a synced Secret by that marker and VSO's owner labels for the release's
+VaultStaticSecret, and refuses to render while the env Secret carries the
+marker without them (a copy of a synced Secret): delete such a Secret first.
 
 ### 2.3 PostgreSQL: external or bundled (dev/eval)
 
@@ -367,7 +373,8 @@ TLS-redirect at the edge is the ingress controller's job; the app's
    synced yet, even if a Secret of that name exists) creates the Job **with
    the release** instead (a plain resource), and it waits for the
    VSO-synced Secret (its `ADVISORYHUB_VAULT_SYNCED` marker, which the app
-   pods wait for too) and, when bundled, for PostgreSQL to accept
+   pods wait for too — `Init:0/1` meanwhile, event `FailedMount`) and, when
+   bundled, for PostgreSQL to accept
    connections. Web, worker and beat wait
    for the schema in their `wait-for-migrations` initContainer
    (`manage.py migrate --check`), so beat cannot fire a task at an empty

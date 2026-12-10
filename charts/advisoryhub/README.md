@@ -75,20 +75,31 @@ value is passed to it; the chart only overrides what AdvisoryHub depends on:
   the chart's generated one: rotated there, Valkey and the pods restart on it.
 - **Its own ServiceAccount, no token** (`valkey.serviceAccount.create`):
   Valkey never talks to the Kubernetes API.
-- **`maxmemory-policy noeviction` is enforced.** It is Valkey's default and
-  is set in `valkey.extraConfig` (lines appended to the generated
-  `valkey.conf`); an eviction would silently drop broker messages, so the
-  chart fails to render when `extraConfig` sets any other policy.
+- **`maxmemory-policy noeviction` and `maxmemory` are checked.** Both are
+  set in `valkey.extraConfig` (lines appended to the generated
+  `valkey.conf`); overriding that value replaces both lines, so keep them.
+  An eviction would silently drop broker messages: the chart fails to render
+  when `extraConfig` writes any other policy (`noeviction` is also Valkey's
+  default). It also fails without a `maxmemory` line, or with `maxmemory 0`:
   `maxmemory 256mb` under a 512Mi limit makes a full Valkey reject writes
   (visible errors) instead of being OOM-killed.
 - **Render-time refusals**: `valkey.auth.enabled: false`, an empty
-  `valkey.auth.usersExistingSecret`, replication, Sentinel, HAProxy and TLS.
+  `valkey.auth.usersExistingSecret`, a `nopass` ACL (in
+  `valkey.auth.aclUsers` or `valkey.auth.aclConfig`, AUTH off in effect),
+  replication, Sentinel, HAProxy and TLS.
   The app speaks plain `redis://` with AUTH to one endpoint; for HA or
   `rediss://`, disable the subchart and use an external (managed) Valkey.
   Also refused: `valkey.metrics.enabled` without `networkPolicy.enabled`. The
   exporter's `/scrape?target=` endpoint authenticates to any target with the
   Valkey password, so a pod able to reach it could have the password sent to
   a server it controls; the NetworkPolicy admits only `monitoringPeers`.
+  These checks read the values as written: they catch a wrong setting, not a
+  deliberate one (a templated `extraConfig`, an `include`d file, `CONFIG SET`
+  at runtime) — what reaches Valkey through those stays the operator's call.
+- **`valkey.auth.usersExistingSecret` is templated twice**, by this chart
+  for the app's `secretKeyRef` and by the subchart for Valkey, each in its own
+  context: use only `.Release.*` (like the default), an `include` of either
+  chart's helpers names a different Secret on each side.
 - **Persistence** is on (1Gi) only to keep queued tasks across a pod
   restart (RDB snapshots) — Valkey stays ephemeral, nothing in it needs a
   backup.
@@ -282,14 +293,21 @@ the env-var names, verbatim:
 - VSO adds `ADVISORYHUB_VAULT_SYNCED` to the env Secret on every sync: a
   constant sync marker, not a Vault key, that the app ignores. The migrate
   Job and the web, worker and beat pods mount that key alone, so none of
-  them starts before VSO has synced the env Secret: they stay
-  `ContainerCreating` meanwhile (event `FailedMount`, "references
-  non-existent secret key"), then read the synced values. As VSO syncs only
-  after Helm applied the release, the migrate Job is created with the
-  release, not as a hook, on install and on the upgrade that moves a release
-  to Vault (an env Secret without the marker, whether absent or not yet
-  taken over), and the app pods wait for the migrations. Later upgrades run
-  it as a pre-upgrade hook.
+  them starts before VSO has synced the env Secret: they wait meanwhile
+  (`kubectl get pods` shows `Init:0/1`, or `ContainerCreating` for a pod
+  without init containers; event `FailedMount`, "references non-existent
+  secret key"), then read the synced values. As VSO syncs only after Helm
+  applied the release, the migrate Job is created with the release, not as
+  a hook, on install and on the upgrade that moves a release to Vault, and
+  the app pods wait for the migrations. Later upgrades run it as a
+  pre-upgrade hook. The chart tells a synced env Secret by the marker **and**
+  the owner labels VSO sets on the Secrets it writes
+  (`app.kubernetes.io/managed-by: hashicorp-vso`,
+  `secrets.hashicorp.com/vso-ownerRefUID` = the UID of the release's
+  `<fullname>-env` VaultStaticSecret), read through `lookup`. Since the
+  kubelet only sees that the key exists, it refuses to render while the env
+  Secret carries the marker without those labels (a copy of a synced Secret,
+  one left by a deleted VaultStaticSecret): back it up and delete it.
 - Requires the VSO CRDs (`secrets.hashicorp.com`) in the cluster.
 
 ## The two-Secret contract
@@ -682,10 +700,10 @@ subchart bumps (review-only).
 | extraEnvFrom | list | `[]` | Extra `envFrom` sources for every container, e.g. `[{secretRef: {name: another-secret}}]`. |
 | valkey.enabled | bool | `false` | Deploy the bundled Valkey ([official `valkey` chart](https://github.com/valkey-io/valkey-helm/tree/main/valkey), a single standalone instance) and wire the broker, results and cache URLs into web, worker and beat. `false` (the default): the three URLs come from the env Secret (external Valkey/Redis with `noeviction`). Refused while the env Secret still holds those URLs: remove them to switch a release to the bundled Valkey. The chart refuses replication, Sentinel, HAProxy and TLS (the app speaks plain `redis://` to one endpoint — use an external Valkey for those). |
 | valkey.auth.enabled | bool | `true` | Required by this chart (refused when `false`). |
-| valkey.auth.usersExistingSecret | string | `"{{ .Release.Name }}-valkey-password"` | Secret holding the `default` user's password (key `valkey.auth.aclUsers.default.passwordKey`) — required by this chart. The default, `<release>-valkey-password`, is generated by this chart: random 32-char alphanumeric, kept across upgrades through `lookup` (helm CLI). Or point it at your own Secret (URL-safe characters only — the password is embedded in `redis://` URLs), or with `vault.valkeyPassword` at `<release>-valkey-credentials` (the chart tells you). |
-| valkey.auth.aclUsers.default.permissions | string | `"~* &* +@all"` | The app connects as `default` (broker, results and cache): every command, key and channel. |
+| valkey.auth.usersExistingSecret | string | `"{{ .Release.Name }}-valkey-password"` | Secret holding the `default` user's password (key `valkey.auth.aclUsers.default.passwordKey`) — required by this chart. The default, `<release>-valkey-password`, is generated by this chart: random 32-char alphanumeric, kept across upgrades through `lookup` (helm CLI). Or point it at your own Secret (URL-safe characters only — the password is embedded in `redis://` URLs), or with `vault.valkeyPassword` at `<release>-valkey-credentials` (the chart tells you). Templated by this chart (the app's `secretKeyRef`) and by the subchart (Valkey), each in its own context: use only `.Release.*`. |
+| valkey.auth.aclUsers.default.permissions | string | `"~* &* +@all"` | The app connects as `default` (broker, results and cache): every command, key and channel. `nopass` is refused here and in `valkey.auth.aclConfig` (AUTH off in effect). |
 | valkey.auth.aclUsers.default.passwordKey | string | `"password"` | Key of the password in `valkey.auth.usersExistingSecret`. |
-| valkey.extraConfig | string | `"maxmemory 256mb\nmaxmemory-policy noeviction\n"` | Lines appended to the generated `valkey.conf`. LOAD-BEARING (architecture.md §6.1): `maxmemory-policy noeviction` — an eviction would silently drop broker messages and rate-limit/maintenance keys, so the chart refuses any other policy here (Valkey's own default is `noeviction` too). `maxmemory` stays below the memory limit, with headroom for the RDB fork: when full, Valkey rejects writes (visible errors) instead of being OOM-killed. |
+| valkey.extraConfig | string | `"maxmemory 256mb\nmaxmemory-policy noeviction\n"` | Lines appended to the generated `valkey.conf` — overriding this value replaces both lines: keep them. LOAD-BEARING (architecture.md §6.1): `maxmemory-policy noeviction` — an eviction would silently drop broker messages and rate-limit/maintenance keys, so the chart refuses any other policy here (Valkey's own default is `noeviction` too). `maxmemory` (required, not 0) stays below the memory limit, with headroom for the RDB fork: when full, Valkey rejects writes (visible errors) instead of being OOM-killed. |
 | valkey.persistence.enabled | bool | `true` | Keep queued tasks across a pod restart (RDB snapshots at Valkey's default save points) — Valkey stays ephemeral, the durable state lives in PostgreSQL (nothing to back up). |
 | valkey.persistence.size | string | `"1Gi"` | Volume size (the RDB snapshot is tiny). |
 | valkey.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Valkey resources (`maxmemory` must stay below the limit). |

@@ -143,9 +143,9 @@ the pre-install/pre-upgrade Job has already run and the check passes at once.
 Same image and env as the workload, with /tmp and the workload's
 extraVolumeMounts; python
 rather than a shell loop (the image has none), and no command so that the image
-ENTRYPOINT registers the arbitrary UID first. Gives up after
-migrate.activeDeadlineSeconds + 5 min with a pointer to the Job (the kubelet
-then restarts it). Pass (dict "ctx" $ "workload" "web").
+ENTRYPOINT registers the arbitrary UID first. Each check is bounded (the time
+left, between 30 and 120 s); gives up after migrate.activeDeadlineSeconds +
+5 min with a pointer to the Job (the kubelet then restarts it). Pass (dict "ctx" $ "workload" "web").
 */}}
 {{- define "advisoryhub.waitForMigrations" -}}
 {{- $ctx := .ctx -}}
@@ -162,13 +162,22 @@ initContainers:
         import subprocess, sys, time
         deadline = time.monotonic() + {{ add $ctx.Values.migrate.activeDeadlineSeconds 300 }}
         while True:
-            r = subprocess.run([sys.executable, "manage.py", "migrate", "--check"],
-                               capture_output=True, text=True)
-            if r.returncode == 0:
-                break
-            # Last stderr line: empty while migrations are merely pending, the
-            # error otherwise (database unreachable, broken settings, ...).
-            last = (r.stderr.strip().splitlines() or ["migrations pending"])[-1][:300]
+            # Each check is bounded: a stalled database connection must not
+            # hold the pod past the deadline (an init container has no
+            # liveness probe), the kubelet restarts it once it gives up. At
+            # least 30 s, so that even the last check outlives Django's
+            # start-up and reports the real cause, not a timeout.
+            budget = min(120.0, max(30.0, deadline - time.monotonic()))
+            try:
+                r = subprocess.run([sys.executable, "manage.py", "migrate", "--check"],
+                                   capture_output=True, text=True, timeout=budget)
+                if r.returncode == 0:
+                    break
+                # Last stderr line: empty while migrations are merely pending,
+                # the error otherwise (database unreachable, broken settings, ...).
+                last = (r.stderr.strip().splitlines() or ["migrations pending"])[-1][:300]
+            except subprocess.TimeoutExpired:
+                last = "manage.py migrate --check did not answer within %ds (database unreachable?)" % budget
             if time.monotonic() > deadline:
                 sys.exit("migrations still not applied: " + last + " — kubectl -n {{ $ctx.Release.Namespace }} logs --tail=100 -l app.kubernetes.io/instance={{ $ctx.Release.Name }},app.kubernetes.io/component=migrate")
             print("waiting for the migrations (migrate Job): " + last, flush=True)

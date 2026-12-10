@@ -9,7 +9,8 @@
 # Also fails on a value rendered in scientific notation, checks that a
 # combination the app refuses at startup and a bundled-Valkey setting the app
 # cannot work with both fail the render, and that with Vault the app pods wait
-# for the env Secret's sync marker (see below).
+# for the env Secret's sync marker, which changes with the Vault source (see
+# below).
 # Run by CI's helm job and `mise run helm-validate`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -102,14 +103,15 @@ valkey:
 # yet (it would migrate and run with the old DATABASE_URL — the env Secret of
 # secrets.create, taken over by vault.adoptExistingSecrets). The env
 # VaultStaticSecret must template the sync marker, and the migrate Job and the
-# web, worker and beat pods must mount it (advisoryhub.vault.syncVolume).
+# web, worker and beat pods must mount that same key (advisoryhub.vault.syncVolume).
 echo "=== vault: the app pods and the migrate Job wait for the sync marker ==="
 rendered=$(helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml")
-if ! grep -qx '        ADVISORYHUB_VAULT_SYNCED:' <<<"$rendered"; then
-  echo "ERROR: the env VaultStaticSecret does not template ADVISORYHUB_VAULT_SYNCED" >&2
+marker=$(grep -oxE '        ADVISORYHUB_VAULT_SYNCED_[0-9a-f]{12}:' <<<"$rendered" | tr -d ' :' || true)
+if [[ -z "$marker" ]]; then
+  echo "ERROR: the env VaultStaticSecret does not template the ADVISORYHUB_VAULT_SYNCED_<hash> marker" >&2
   exit 1
 fi
-result=$(awk '
+result=$(awk -v marker="$marker" '
   function check() {
     if (!app) return
     apps++
@@ -122,11 +124,25 @@ result=$(awk '
     app = (kind == "Deployment" || kind == "Job") && name ~ /^advisoryhub-(web|worker|beat|migrate)/
   }
   /name: vault-sync$/ { refs++ }
-  /key: ADVISORYHUB_VAULT_SYNCED$/ { key = 1 }
+  $0 ~ "key: " marker "$" { key = 1 }
   END { check(); print apps + 0, bad }' <<<"$rendered")
 read -r apps bad <<<"$result"
 if [[ "$apps" -ne 4 ]] || [[ -n "$bad" ]]; then
   echo "ERROR: expected the web, worker, beat and migrate pods to mount the sync marker (found $apps; missing in:${bad:- none})" >&2
   exit 1
 fi
-echo "all $apps wait for it"
+echo "all $apps wait for it ($marker)"
+
+# The marker's name hashes the Vault source: after a change of mount or path,
+# the pods and the migrate Job must wait for VSO to sync the new source, not
+# start on the env Secret synced from the old one (and its DATABASE_URL).
+echo "=== vault: a change of Vault source changes the sync marker ==="
+for set in vault.secretPath=advisoryhub/other vault.secretMount=other vault.vaultConnectionRef=other; do
+  other=$(helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml" --set "$set" |
+    grep -oxE '        ADVISORYHUB_VAULT_SYNCED_[0-9a-f]{12}:' | tr -d ' :' || true)
+  if [[ -z "$other" ]] || [[ "$other" = "$marker" ]]; then
+    echo "ERROR: --set $set leaves the sync marker unchanged ($marker)" >&2
+    exit 1
+  fi
+done
+echo "changed with the mount, the path and the connection"

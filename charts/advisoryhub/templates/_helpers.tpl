@@ -402,10 +402,11 @@ Secrets Operator (vault.enabled). As a hook, the Job would wait for them while
 Helm waits for the hook before creating them: a deadlock. Always so on install
 with either enabled; on upgrade only when the dependency is not there yet (it
 was just enabled), seen through `lookup`. For Vault that is an env Secret this
-release's VaultStaticSecret has not synced yet (advisoryhub.vault.envSynced):
-absent, or still the one VSO is to take over (vault.adoptExistingSecrets) — as
-a hook, the Job would migrate with that Secret's stale DATABASE_URL before VSO
-even sees the release.
+release's VaultStaticSecret has not synced yet from the desired source and
+keys (advisoryhub.vault.envSynced, the hash in advisoryhub.vault.syncMarker):
+absent, still the one VSO is to take over (vault.adoptExistingSecrets), or
+synced from another Vault source or key set — as a hook, the Job would migrate
+with that Secret's stale DATABASE_URL before VSO even sees the release.
 `helm template` renders every revision as an install: applying its output is
 not supported (chart README, Upgrades & rollback — a plain Job's pod template
 is immutable).
@@ -796,13 +797,20 @@ VALKEY_PASSWORD for the bundled Valkey.
 
 {{/*
 Key VSO adds to the env Secret on every sync (a transformation template, which
-includes/excludes never filter). It tells the Secret VSO has written from one
-it has not written yet: absent, or left by secrets.create or an existingSecret
-of the same name. A constant, not a secret: envFrom exposes it as an env var,
-which the app ignores.
+includes/excludes never filter). It tells the Secret VSO has written from the
+desired source from any other: absent, left by secrets.create or an
+existingSecret of the same name, or synced from a previous source. Its name
+ends with a hash of that source — the Vault connection, mount and path, and
+the env keys copied — because the kubelet can only check that a key exists:
+after a change of source, the migrate Job and the pods wait for the key VSO
+writes once it has synced the new one, instead of starting on the old
+DATABASE_URL. Not a secret: envFrom exposes it as an env var, which the app
+ignores.
 */}}
 {{- define "advisoryhub.vault.syncMarker" -}}
-ADVISORYHUB_VAULT_SYNCED
+{{- $v := .Values.vault -}}
+{{- $source := printf "%s|%s|%s|%s" (toString $v.vaultConnectionRef) (toString $v.secretMount) (toString $v.secretPath) (include "advisoryhub.vault.envKeys" .) -}}
+{{- printf "ADVISORYHUB_VAULT_SYNCED_%s" ($source | sha256sum | trunc 12) -}}
 {{- end }}
 
 {{- define "advisoryhub.vault.envVssName" -}}

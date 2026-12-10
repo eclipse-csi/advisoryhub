@@ -290,18 +290,24 @@ the env-var names, verbatim:
 - `vault.rolloutRestart` (default on) makes VSO restart the consuming
   workloads when a secret changes in Vault — rotation without a manual
   `rollout restart`.
-- VSO adds `ADVISORYHUB_VAULT_SYNCED` to the env Secret on every sync: a
-  constant sync marker, not a Vault key, that the app ignores. The migrate
-  Job and the web, worker and beat pods mount that key alone, so none of
-  them starts before VSO has synced the env Secret: they wait meanwhile
+- VSO adds `ADVISORYHUB_VAULT_SYNCED_<hash>` to the env Secret on every
+  sync: a sync marker, not a Vault key, that the app ignores. The hash covers
+  the Vault source — `vault.vaultConnectionRef`, `vault.secretMount`,
+  `vault.secretPath` — and the env keys copied, so after a change of source
+  the old marker no longer counts. The migrate Job and the web, worker and
+  beat pods mount that key alone, so none of them starts before VSO has
+  synced the env Secret from the desired source: they wait meanwhile
   (`kubectl get pods` shows `Init:0/1`, or `ContainerCreating` for a pod
   without init containers; event `FailedMount`, "references non-existent
   secret key"), then read the synced values. As VSO syncs only after Helm
   applied the release, the migrate Job is created with the release, not as
-  a hook, on install and on the upgrade that moves a release to Vault, and
-  the app pods wait for the migrations. Later upgrades run it as a
-  pre-upgrade hook. The chart tells a synced env Secret by the marker **and**
-  the owner labels VSO sets on the Secrets it writes
+  a hook, on install, on the upgrade that moves a release to Vault, and on
+  one that changes the Vault source — it then migrates the database of the
+  new `DATABASE_URL`, not the old one — or the env keys copied
+  (`vault.extraEnvKeys`, `valkey.enabled`, a chart version that changes the
+  allowlist): the app pods then wait for the migrations. Other upgrades run
+  it as a pre-upgrade hook. The chart tells a synced env Secret by the
+  marker **and** the owner labels VSO sets on the Secrets it writes
   (`app.kubernetes.io/managed-by: hashicorp-vso`,
   `secrets.hashicorp.com/vso-ownerRefUID` = the UID of the release's
   `<fullname>-env` VaultStaticSecret), read through `lookup`. Since the
@@ -422,9 +428,14 @@ controller via `podAnnotations`.
   initContainer running them): exactly one run per release operation. When
   the release itself creates the database (`postgres.enabled`) or the env
   Secret (`vault.enabled`), neither exists at pre-install: the install (and
-  an upgrade that enables either) then creates the Job as a plain release
-  resource, not a post-install hook — `helm install --wait` only runs those
-  once the pods are ready, which would deadlock. That Job is named after the
+  an upgrade that enables either, or with Vault one that changes the Vault
+  source or the env keys copied — see [Secrets from Vault](#secrets-from-vault-vault))
+  then creates the Job as a plain release resource, not a post-install
+  hook — `helm install --wait` only runs those once the pods are ready,
+  which would deadlock. The Deployments then roll alongside the Job: if it
+  fails, the new pods wait in `wait-for-migrations` while the old web and
+  worker pods keep serving, but beat (`Recreate`) stays down until the
+  migrations pass. That Job is named after the
   release revision (`<fullname>-migrate-<revision>`): a retried install or
   upgrade gets a fresh Job instead of the failed one back (a finished Job
   never runs again, and its pod template is immutable). The app pods hold
@@ -825,8 +836,8 @@ subchart bumps (review-only).
 | beat.extraEnv | list | `[]` | Extra env for beat only — wins over `extraEnv` and the chart's variables of the same name. |
 | beat.extraVolumes | list | `[]` | Extra volumes for beat. |
 | beat.extraVolumeMounts | list | `[]` | Extra volume mounts for beat. |
-| migrate.enabled | bool | `true` | Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install, or on an upgrade that enables either: the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies. |
-| migrate.waitForMigrations | bool | `true` | Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once. |
+| migrate.enabled | bool | `true` | Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install, on an upgrade that enables either, and with Vault on one that changes the Vault source or the env keys copied (see [Secrets from Vault](#secrets-from-vault-vault)): the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies. |
+| migrate.waitForMigrations | bool | `true` | Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once. Each check is bounded (30 to 120 s); the init container gives up after `migrate.activeDeadlineSeconds` + 5 min and the kubelet restarts it. |
 | migrate.backoffLimit | int | `1` | Job `backoffLimit`. |
 | migrate.activeDeadlineSeconds | int | `600` | Job `activeDeadlineSeconds`. |
 | migrate.resources | object | `{}` | migrate Job resources. |

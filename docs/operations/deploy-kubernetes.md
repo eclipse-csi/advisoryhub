@@ -222,7 +222,13 @@ before the upgrade, or set `vault.adoptExistingSecrets: true` to let VSO take
 it over (chart README, *Secrets from Vault*). Either way the migrations run
 with the `DATABASE_URL` synced from Vault: the upgrade creates the migrate Job
 with the release, and it starts, like the app pods, only once VSO has written
-its sync marker (`ADVISORYHUB_VAULT_SYNCED`) into the env Secret. The chart
+its sync marker (`ADVISORYHUB_VAULT_SYNCED_<hash>`) into the env Secret. The
+hash covers the Vault source (connection, mount, path) and the keys copied:
+an upgrade that changes the source also creates the migrate Job with the
+release, which waits for VSO to sync the new source, so the migrations run on
+the new `DATABASE_URL`. So does one that changes the keys copied
+(`vault.extraEnvKeys`, `valkey.enabled`, a chart version that changes the
+allowlist): the new pods wait for them. The chart
 tells a synced Secret by that marker and VSO's owner labels for the release's
 VaultStaticSecret, and refuses to render while the env Secret carries the
 marker without them (a copy of a synced Secret): delete such a Secret first.
@@ -370,15 +376,15 @@ TLS-redirect at the edge is the ingress controller's job; the app's
    creates the database (`postgres.enabled`) or the env Secret
    (`vault.enabled`), neither exists at pre-install: the install (and an
    upgrade that enables either — for Vault, one whose env Secret VSO has not
-   synced yet, even if a Secret of that name exists) creates the Job **with
-   the release** instead (a plain resource), and it waits for the
-   VSO-synced Secret (its `ADVISORYHUB_VAULT_SYNCED` marker, which the app
-   pods wait for too — `Init:0/1` meanwhile, event `FailedMount`) and, when
-   bundled, for PostgreSQL to accept
-   connections. Web, worker and beat wait
+   synced yet from the desired source, even if a Secret of that name exists)
+   creates the Job **with the release** instead (a plain resource), and it
+   waits for the VSO-synced Secret (its `ADVISORYHUB_VAULT_SYNCED_<hash>`
+   marker, which the app pods wait for too — `Init:0/1` meanwhile, event
+   `FailedMount`) and, when bundled, for PostgreSQL to accept connections. Web, worker and beat wait
    for the schema in their `wait-for-migrations` initContainer
-   (`manage.py migrate --check`), so beat cannot fire a task at an empty
-   database; `helm install --wait` converges once the Job is done. (A
+   (`manage.py migrate --check`, each check bounded, given up after
+   `migrate.activeDeadlineSeconds` + 5 min for the kubelet to retry), so beat
+   cannot fire a task at an empty database; `helm install --wait` converges once the Job is done. (A
    post-install hook would deadlock under `--wait`, which only runs it once
    the pods are ready.)
 2. Deployments roll: web (RollingUpdate, `maxUnavailable: 0`), worker

@@ -3,8 +3,9 @@
 When the release itself creates the database (postgres.enabled) or the env
 Secret (vault.enabled — written by the Vault Secrets Operator from a
 VaultStaticSecret), neither exists before Helm applies the release. The
-install — and an upgrade that enables either (advisoryhub.migrate.withRelease)
-— then renders this Job as a plain release resource, created alongside them:
+install — and an upgrade that enables either, or for Vault one that changes the
+Vault source or the env keys copied (advisoryhub.migrate.withRelease) — then
+renders this Job as a plain release resource, created alongside them:
 it waits for the database (initContainer) / the Secret synced by VSO
 (advisoryhub.vault.syncVolume), migrates, and the app pods wait for it in
 their wait-for-migrations initContainer. Not a

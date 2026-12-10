@@ -620,11 +620,12 @@ grafana:
 # All keys live at <secretMount>/<secretPath> (KV v2). CELERY_BROKER_URL,
 # CELERY_RESULT_BACKEND and CACHE_URL are copied only with valkey.enabled:
 # false (the bundled Valkey provides them). VSO writes the env Secret after
-# Helm applies the release, with a sync marker (ADVISORYHUB_VAULT_SYNCED) that
-# the migrate Job and the app pods wait for: the install, and the upgrade that
-# moves a release to Vault, create the migrate Job with the release, and the
-# app pods wait for the migrations. An env Secret carrying the marker without
-# VSO's owner labels for this release is refused at render.
+# Helm applies the release, with a sync marker (ADVISORYHUB_VAULT_SYNCED_<hash>
+# of the Vault source and the keys copied) that the migrate Job and the app pods
+# wait for: the install, the upgrade that moves a release to Vault and one that
+# changes the Vault source or the env keys copied create the migrate Job with
+# the release, and the app pods wait for the migrations. An env Secret carrying the marker without VSO's
+# owner labels for this release is refused at render.
 vault:
   # -- Sync the secrets from Vault through the Vault Secrets Operator — see [Secrets from Vault](#secrets-from-vault-vault). Mutually exclusive with `secrets.existingSecret` / `secrets.create`.
   enabled: false
@@ -824,9 +825,9 @@ beat:
   extraVolumeMounts: []
 
 migrate:
-  # -- Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install, or on an upgrade that enables either: the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies.
+  # -- Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install, on an upgrade that enables either, and with Vault on one that changes the Vault source or the env keys copied (see [Secrets from Vault](#secrets-from-vault-vault)): the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies.
   enabled: true
-  # -- Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once.
+  # -- Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once. Each check is bounded (30 to 120 s); the init container gives up after `migrate.activeDeadlineSeconds` + 5 min and the kubelet restarts it.
   waitForMigrations: true
   # -- Job `backoffLimit`.
   backoffLimit: 1

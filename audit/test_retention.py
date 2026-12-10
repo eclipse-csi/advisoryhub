@@ -362,6 +362,19 @@ def test_pruned_history_floor_takes_max_cutoff_not_latest_prune(setup):
 
 
 @pytest.mark.django_db
+def test_pruned_history_floor_skips_naive_cutoff(setup):
+    """A malformed naive ``cutoff`` is skipped like an unparsable one, instead of
+    raising TypeError against an aware cutoff or leaking a naive floor."""
+    prune_audit_older_than(3650)
+    aware = AuditLogEntry.objects.get(action=Action.AUDIT_PRUNED)
+    record(
+        action=Action.AUDIT_PRUNED,
+        metadata={"cutoff": datetime(2099, 1, 1).isoformat()},
+    )
+    assert pruned_history_floor() == datetime.fromisoformat(aware.metadata["cutoff"])
+
+
+@pytest.mark.django_db
 def test_forget_user_deletes_roster_rows(setup):
     """A forgotten user's security-team roster rows are deleted so their
     Eclipse email/name don't survive (INV-OIDC-5)."""

@@ -156,6 +156,11 @@ def pruned_history_floor() -> datetime | None:
             dt = datetime.fromisoformat(raw)
         except (TypeError, ValueError):
             continue
+        # prune_audit always records an aware cutoff; skip a naive one like any
+        # other malformed value, since comparing naive and aware datetimes
+        # raises TypeError here and in the callers.
+        if dt.tzinfo is None:
+            continue
         if best is None or dt > best:
             best = dt
     return best

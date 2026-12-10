@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from django.core.management import call_command
 
+from admin_console.management.commands.seed_demo import ANCHOR_SUMMARY
 from advisories.models import Advisory, AdvisoryIntakeMetadata, GhsaState, Kind, State
 from intake.models import HoneypotSubmission
 from projects.models import Project
@@ -56,3 +57,22 @@ def test_seed_demo_then_reset_does_not_choke_on_protected_versions():
     assert Project.objects.exists()
     assert Advisory.objects.filter(state=State.TRIAGE).exists()
     assert HoneypotSubmission.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_first_seed_creates_anchor_advisories_and_rerun_is_idempotent():
+    """A plain first ``seed_demo`` on an empty DB must create the anchor and
+    bulk advisories, even though the intake/stats/GHSA/invitation backfills
+    create advisories before the idempotency guard runs. A second plain run
+    must not duplicate them.
+    """
+    call_command("seed_demo")
+    assert Advisory.objects.filter(summary=ANCHOR_SUMMARY).count() == 1
+    assert Advisory.objects.filter(
+        summary="Path traversal via double URL-decoded request URI"
+    ).exists()
+    total = Advisory.objects.count()
+
+    call_command("seed_demo")
+    assert Advisory.objects.filter(summary=ANCHOR_SUMMARY).count() == 1
+    assert Advisory.objects.count() == total

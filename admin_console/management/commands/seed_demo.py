@@ -19,8 +19,9 @@ What you get:
   (the command auto-creates a local bare repo for you on demand).
 
 The command is **safe to run multiple times**; without ``--reset`` it
-``get_or_create``\\s users/projects/groups and skips advisory generation
-if any already exist.
+``get_or_create``\\s users/projects/groups, backfills the idempotent intake,
+stats, GHSA and invitation demos, and skips the anchor + bulk advisory
+generation once the anchor advisories exist.
 """
 
 from __future__ import annotations
@@ -52,6 +53,10 @@ from projects.models import Project
 from publication.models import PublicationTask
 from workflows import services as wf
 from workflows.models import CveRequestStatus, OrphanCve, ReviewTask
+
+# Summary of the first anchor advisory (Demo Lantern draft). Its presence is
+# the idempotency marker for the anchor + bulk advisory block in ``handle``.
+ANCHOR_SUMMARY = "HTTP/2 header smuggling in request multiplexer"
 
 # Fake project catalogue used by the demo seed. The names/slugs are
 # deliberately fictional (no real Eclipse project is referenced) — slugs
@@ -569,8 +574,13 @@ class Command(BaseCommand):
         # already created above), not only under --reset.
         self._seed_invitations_demo()
 
-        if Advisory.objects.exists() and not reset:
-            self.stdout.write("Advisories already exist; skipping advisory creation.")
+        # Guard on the first anchor advisory, not on ``Advisory.objects.exists()``:
+        # the intake/stats/GHSA/invitation backfills above already create
+        # advisories, so an any-advisory check would skip the anchors and the
+        # bulk set on every first run. ``handle`` is atomic, so the anchors and
+        # the bulk set below are either all present or all absent.
+        if not reset and Advisory.objects.filter(project=lantern, summary=ANCHOR_SUMMARY).exists():
+            self.stdout.write("Anchor advisories already exist; skipping advisory creation.")
             return
 
         # --- Anchor advisories (preserved for parity with docs/tests) -----
@@ -578,7 +588,7 @@ class Command(BaseCommand):
         # Advisory 1: draft on Demo Lantern
         Advisory.objects.create(
             project=lantern,
-            summary="HTTP/2 header smuggling in request multiplexer",
+            summary=ANCHOR_SUMMARY,
             details=(
                 "Specially crafted CONTINUATION frames may smuggle "
                 "headers across multiplexed streams when the buffer "

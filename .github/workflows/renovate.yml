@@ -37,7 +37,7 @@ jobs:
     name: Renovate
     runs-on: ubuntu-latest
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -57,7 +57,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: renovatebot/github-action@1376d90bcd3a4d4e7393ae762eea56ac684aee38 # v48.0.0
+      - uses: renovatebot/github-action@0f8f1d776438c9c3eac685549bef128e74fc332d # v48.0.2
         env:
           # Renovate authenticates with the App token (not GITHUB_TOKEN) so its PRs
           # trigger CI. Scope the run to this repo; config lives in .github/renovate.json.

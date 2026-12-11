@@ -2,8 +2,9 @@
 
 The guard keeps every Dockerfile base image visible to Dependabot (literal,
 digest-pinned FROM lines; no ``FROM ${ARG}``) and the DHI Python patch in
-lockstep with ``.python-version``. ``test_live_tree_passes`` doubles as the
-proof that the committed Dockerfile satisfies both rules.
+lockstep with ``.python-version``. These tests pin the guard's rules on
+synthetic input; the committed Dockerfile itself is checked by the guard run
+(prek hook + CI's ``mise run check-dockerfile``), not here.
 
 No database needed — pure string checks.
 """
@@ -87,7 +88,3 @@ def test_missing_dhi_base_is_flagged():
     errors = _check(f"FROM docker.io/library/python:3.14.10-slim@sha256:{DIGEST} AS base\n")
     assert len(errors) == 1
     assert "no pinned dhi.io/python base" in errors[0]
-
-
-def test_live_tree_passes():
-    assert guard.main() == 0

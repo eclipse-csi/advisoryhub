@@ -2,8 +2,9 @@
 
 The guard freezes the advisories -> workflows back-edges (module-level
 forbidden, function-local pinned to a per-file allowlist). These tests pin the
-AST classification rules the guard relies on, and ``test_live_tree_passes``
-doubles as the proof that the frozen allowlist counters match the real tree.
+AST classification rules the guard relies on; whether the frozen allowlist
+counters match the real tree is checked by the guard run itself (prek hook +
+CI's ``mise run check-imports``), not here.
 
 No database needed — pure filesystem + AST.
 """
@@ -116,12 +117,6 @@ def test_relative_and_unrelated_imports_are_ignored():
     )
     assert not module_level
     assert not function_local
-
-
-def test_live_tree_passes():
-    # The authoritative check that the frozen allowlist Counters match the
-    # actual repository — if a back-edge is added or removed, this fails.
-    assert guard.main() == 0
 
 
 def test_new_module_level_backedge_fails(tmp_path, capsys):

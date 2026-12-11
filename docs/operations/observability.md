@@ -52,7 +52,8 @@ Custom worker series:
 tmpfs) and run with `gunicorn config.wsgi -c gunicorn.conf.py`; otherwise the
 custom counters report only the worker that served the scrape. Run the Celery
 worker with `--pool=threads` so one exporter sees all task threads. Scrape **both**
-the web and worker targets.
+the web and worker targets — on Kubernetes every pod, not the Service, as
+[deploy-kubernetes.md §7](./deploy-kubernetes.md#7-monitoring) explains.
 
 ---
 
@@ -96,8 +97,12 @@ On Kubernetes/OKD, the Helm chart ships these same rules and dashboards as a
 `PrometheusRule` and Grafana-sidecar ConfigMaps (`metrics.prometheusRule` /
 `metrics.grafanaDashboards`), with ServiceMonitors that pin the `job` label to
 the names the rules expect — see
-[deploy-kubernetes.md §7](./deploy-kubernetes.md#7-monitoring). The chart's
-copies are kept byte-identical to `dev/observability/` by
+[deploy-kubernetes.md §7](./deploy-kubernetes.md#7-monitoring). Without a
+cluster monitoring stack, the chart can also bundle a dev/eval Prometheus and
+Grafana preloaded with them (`prometheus.enabled` / `grafana.enabled`), and
+label the app pods `logging.grafana.com/collect: "true"` for a Grafana log
+collector (`logging.grafanaCollect.enabled`). The
+chart's copies are kept byte-identical to `dev/observability/` by
 `dev/check_chart_assets.sh` (prek + CI).
 
 ---

@@ -116,8 +116,9 @@ env = environ.Env(
     # Stale-CVE-push reaper thresholds (INV-GHSA-2). run_cve_push has no
     # acks_late, so a worker hard-killed mid-push leaves the task 'running'
     # with no redelivery — and the advisory's CVE-push badge stuck at
-    # "Pending". A push is a single GitHub API call bounded by the client's
-    # connect/read timeouts (10s/30s), so 1800s for RUNNING (from
+    # "Pending". A push is a single GitHub API call of at most 3 attempts
+    # bounded by the client's connect/read timeouts (10s/30s) plus backoff
+    # (~165s at worst, short of a long Retry-After), so 1800s for RUNNING (from
     # started_at) is enormously safe; QUEUED (from created_at) mirrors the
     # other reapers' 2x-visibility_timeout default. DB-only — no GitHub
     # egress — so the reaper runs even while GHSA_FEATURE_ENABLED is off.
@@ -213,6 +214,23 @@ if env_file.exists():
 SECRET_KEY = env("DJANGO_SECRET_KEY")
 DEBUG = env("DJANGO_DEBUG")
 ALLOWED_HOSTS = env("DJANGO_ALLOWED_HOSTS")
+
+
+def _allowed_hosts_with_pod_ip(hosts: list[str], pod_ip: str) -> list[str]:
+    """``hosts`` plus this pod's own IP (bracketed if IPv6), if one is given.
+
+    A Prometheus discovering the pods scrapes ``/metrics`` by pod IP
+    (``Host: <pod-ip>:8000``), which a list of public hostnames rejects with a
+    400 (``DisallowedHost``). The Helm chart passes the pod IP through the
+    downward API (``POD_IP``); only that one address is added, and nothing
+    changes when every host is already allowed.
+    """
+    if not pod_ip or "*" in hosts:
+        return hosts
+    return [*hosts, f"[{pod_ip}]" if ":" in pod_ip else pod_ip]
+
+
+ALLOWED_HOSTS = _allowed_hosts_with_pod_ip(ALLOWED_HOSTS, env.str("POD_IP", default=""))
 TIME_ZONE = env("DJANGO_TIME_ZONE")
 USE_TZ = True
 USE_I18N = True

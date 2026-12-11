@@ -1,8 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", ":dependencyDashboard"],
-  "description": "Scoped to (1) the hand-vendored asset .VERSION files and (2) the mise.toml [tools] pins — both custom.regex with `# renovate:` annotations; Dependabot still owns Python/uv, GitHub Actions, Docker and docker-compose (.github/dependabot.yml), so the two never touch the same files. Only .VERSION bumps run the allow-listed dev/update_vendored_assets.py postUpgradeTask (packageRule-scoped); mise bumps are plain version edits.",
-  "enabledManagers": ["custom.regex"],
+  "description": "Scoped to (1) the hand-vendored asset .VERSION files and (2) the mise.toml [tools] pins — both custom.regex with `# renovate:` annotations — and (3) the Helm chart's subchart dependencies (helmv3: charts/advisoryhub/Chart.yaml + Chart.lock — Valkey, PostgreSQL, Keycloak, Prometheus, Grafana); Dependabot still owns Python/uv, GitHub Actions, Docker and docker-compose (.github/dependabot.yml), so the two never touch the same files. Only .VERSION bumps run the allow-listed dev/update_vendored_assets.py postUpgradeTask (packageRule-scoped); mise and subchart bumps are plain version edits (helmv3 refreshes Chart.lock itself).",
+  "enabledManagers": ["custom.regex", "helmv3"],
   "customManagers": [
     {
       "customType": "regex",
@@ -14,7 +14,7 @@
     },
     {
       "customType": "regex",
-      "description": "mise.toml [tools] exact pins (uv, prek, helm, kubeconform, git-cliff, trivy). Regex, not the native mise manager: Renovate v46 has no short-name mapping for prek/kubeconform/git-cliff and would silently skip them.",
+      "description": "mise.toml [tools] exact pins (uv, prek, helm, kubeconform, kind, helm-docs, git-cliff, trivy). Regex, not the native mise manager: Renovate v46 has no short-name mapping for prek/kubeconform/git-cliff and would silently skip them.",
       "managerFilePatterns": ["/(^|/)mise\\.toml$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\s*\\n[\\w-]+\\s*=\\s*\"(?<currentValue>[^\"]+)\""
@@ -43,9 +43,15 @@
       }
     },
     {
-      "description": "mise toolchain: one grouped weekly PR, never auto-merge — helm/kubeconform are CI-exercised, but git-cliff/trivy only run at release time, so green CI can't vouch for them.",
+      "description": "mise toolchain: one grouped weekly PR, never auto-merge — helm/kubeconform/kind/helm-docs are CI-exercised, but git-cliff/trivy only run at release time, so green CI can't vouch for them.",
       "matchFileNames": ["mise.toml"],
       "groupName": "mise toolchain",
+      "automerge": false
+    },
+    {
+      "description": "Helm subcharts (bundled Valkey/PostgreSQL/Keycloak/Prometheus/Grafana): never auto-merge — CI renders + kubeconform-validates them and installs Valkey/PostgreSQL on kind (chart-e2e.yml), but runs neither Keycloak, Prometheus nor Grafana; review the subchart changelog (security context, config defaults such as Valkey's maxmemory-policy, Keycloak realm-import behaviour) before merging. The parent chart version is left alone: it moves in lockstep with the release (dev/release.sh).",
+      "matchManagers": ["helmv3"],
+      "groupName": "helm subcharts",
       "automerge": false
     }
   ]

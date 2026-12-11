@@ -9,13 +9,15 @@ Two reference files back this page:
 - **`.env.example`** — an annotated reference of the production knobs, grouped and
   marked *secret* vs *config*. It is **not** loaded by docker-compose; it exists to
   copy into your platform's secret manager.
-- **`config/settings/base.py`** — the authoritative schema (defaults and types). A
-  few knobs are read here but omitted from `.env.example`; those rows are marked
-  **†** below.
+- **`config/settings/base.py`** — the authoritative schema (defaults and types).
+  Every variable below is also in `.env.example`.
 
 Legend: **Secret** = must come from a vault, never a committed manifest.
-**Required** = has no usable production default. **†** = read by `base.py` but not
-listed in `.env.example`.
+**Required** = has no usable production default.
+
+On Kubernetes, the Helm chart renders the non-secret settings from its values
+(each value names the variable it sets) and takes the secret ones from its env
+Secret — see the [chart README](https://github.com/eclipse-csi/advisoryhub/blob/main/charts/advisoryhub/README.md).
 
 ---
 
@@ -44,15 +46,18 @@ What `prod.py` changes is detailed in
 |---|---|---|
 | `DJANGO_SECRET_KEY` | `insecure-change-me` | **Secret. Required.** Session/CSRF signing key — a long random string. |
 | `DJANGO_DEBUG` | `False` | Never `True` in production. |
-| `DJANGO_ALLOWED_HOSTS` | `*` | **Required.** Comma-separated hostnames, e.g. `advisoryhub.example.org`. |
+| `DJANGO_ALLOWED_HOSTS` | `*` | **Required.** Comma-separated hostnames, e.g. `advisoryhub.example.org`. The Helm chart derives it from `route.host` / `ingress.hosts` (or `django.allowedHosts`) and adds the web Service's in-cluster names, sent as `Host` by a Prometheus scraping a static target on the Service. |
+| `POD_IP` | *(empty)* | This pod's IP, appended to `ALLOWED_HOSTS` so Prometheus can scrape `/metrics` by pod IP (otherwise a 400 `DisallowedHost`). The Helm chart sets it on web from the downward API; leave it unset elsewhere. |
 | `DJANGO_TIME_ZONE` | `UTC` | Keep `UTC`. |
+| `ADVISORYHUB_REPO_URL` | `https://github.com/eclipse-csi/advisoryhub` | AdvisoryHub's own repository: the footer's "Report an issue" (`/issues/new`) and "Report a vulnerability in AdvisoryHub" (`/security/advisories/new`) links derive from it. Empty removes both links. |
+| `ADVISORYHUB_DISCUSSIONS_URL` | `https://github.com/orgs/eclipse-csi/discussions` | Target of the footer's "Ask a question" link. Empty removes it. |
 
 ## 3. Database & cache
 
 | Variable | Default | Notes |
 |---|---|---|
-| `DATABASE_URL` | `postgres://advisoryhub:advisoryhub@localhost:5432/advisoryhub` | **Secret. Required.** Must be PostgreSQL — append-only triggers and JSONB are Postgres-specific. |
-| `CACHE_URL` | *(empty → in-process LocMem)* | **Required in prod.** Point at the shared Valkey, e.g. `redis://valkey:6379/2`. Backs rate-limiting and the maintenance-mode flag; LocMem is per-process and won't coordinate across replicas. |
+| `DATABASE_URL` | `postgres://advisoryhub:advisoryhub@localhost:5432/advisoryhub` | **Secret. Required.** Must be PostgreSQL — append-only triggers and JSONB are Postgres-specific. The Helm chart sets it itself when its dev/eval PostgreSQL is enabled (`postgres.enabled`). |
+| `CACHE_URL` | *(empty → in-process LocMem)* | **Required in prod.** Point at the shared Valkey, e.g. `redis://valkey:6379/2`. Backs rate-limiting and the maintenance-mode flag; LocMem is per-process and won't coordinate across replicas. The Helm chart sets it itself (with the two Celery URLs) when its bundled Valkey is enabled (`valkey.enabled`). |
 
 > **Require TLS to Postgres.** Append `?sslmode=verify-full` (with a pinned
 > server CA via `sslrootcert`) to `DATABASE_URL` so the app rejects an
@@ -69,7 +74,7 @@ end-to-end setup. All endpoints come from your provider's discovery document.
 | Variable | Default | Notes |
 |---|---|---|
 | `OIDC_RP_CLIENT_ID` | *(empty)* | **Required.** Confidential-client id for this environment. |
-| `OIDC_RP_CLIENT_SECRET` | *(empty)* | **Secret. Required.** |
+| `OIDC_RP_CLIENT_SECRET` | *(empty)* | **Secret. Required.** The Helm chart generates and sets it (with the `OIDC_OP_*` endpoints) when its dev/eval Keycloak is enabled (`keycloak.enabled`). |
 | `OIDC_OP_AUTHORIZATION_ENDPOINT` | *(empty)* | **Required.** Browser-facing authorize URL. |
 | `OIDC_OP_TOKEN_ENDPOINT` | *(empty)* | **Required.** Server-to-server token exchange. |
 | `OIDC_OP_USER_ENDPOINT` | *(empty)* | **Required.** Userinfo endpoint. |
@@ -77,10 +82,10 @@ end-to-end setup. All endpoints come from your provider's discovery document.
 | `OIDC_OP_LOGOUT_ENDPOINT` | *(empty)* | Optional. The OP `end_session_endpoint` for RP-initiated logout; empty falls back to local-only logout. |
 | `OIDC_RP_SIGN_ALGO` | `RS256` | ID-token signature algorithm (dev Kanidm uses `ES256`). |
 | `OIDC_VERIFY_SSL` | `True` | Keep `True` in prod; dev sets `False` for Kanidm's self-signed cert. |
-| `OIDC_USE_PKCE` † | `True` | PKCE (`S256`); most modern providers require it. |
+| `OIDC_USE_PKCE` | `True` | PKCE (`S256`); most modern providers require it. |
 | `OIDC_GROUP_CLAIM` | `groups` | The claim carrying group membership. |
 | `OIDC_ADMIN_GROUP` | `advisoryhub-security` | Membership grants global admin + Django `is_staff`/`is_superuser`. |
-| `OIDC_REQUIRE_EMAIL_VERIFIED` | `False` | Also refuses to create or link an account from an email whose `email_verified` claim is *absent*; an explicit `false` refuses already, short of `OIDC_TRUST_EMAIL` ([INV-OIDC-6](../specification/invariant.md#inv-oidc-6)). Keep `False` for Kanidm, which omits the claim; set `True` for a provider that allows unverified-email signup or federates an upstream forwarding `email` without re-verification. |
+| `OIDC_REQUIRE_EMAIL_VERIFIED` | `False` | Also refuses to create or link an account from an email whose `email_verified` claim is *absent*; an explicit `false` refuses already, short of `OIDC_TRUST_EMAIL` ([INV-OIDC-6](../specification/invariant.md#inv-oidc-6)). The app reads the claim from the userinfo response (`OIDC_OP_USER_ENDPOINT`), not the ID token: check that response before setting `True`. Keep `False` for Kanidm, which omits the claim; set `True` for a provider that allows unverified-email signup or federates an upstream forwarding `email` without re-verification. |
 | `OIDC_TRUST_EMAIL` | `False` | Treats every email the provider sends as verified, even with `email_verified: false`, for a provider whose addresses are verified upstream but marked unverified (e.g. Keycloak federating an LDAP directory without *Trust email*). Unlike Keycloak's per-provider *Trust email*, it covers every account the provider serves: use it only when none can carry an address its holder has not proven (no self-registration, no other identity provider or local account with an unverified address, no self-service email change). It moves [INV-OIDC-6](../specification/invariant.md#inv-oidc-6)'s guarantee to the provider, so prefer fixing the provider. Helm: `oidc.trustEmail`. Refused with `OIDC_REQUIRE_EMAIL_VERIFIED=True`. |
 
 ## 5. Step-up authentication
@@ -94,8 +99,8 @@ end-to-end setup. All endpoints come from your provider's discovery document.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `CELERY_BROKER_URL` | `redis://localhost:6379/0` | **Secret (if AUTH). Required.** In prod prefer `rediss://:<pw>@host:6379/0`. |
-| `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | Results are ignored (`CELERY_TASK_IGNORE_RESULT=True`), so this DB stays empty. |
+| `CELERY_BROKER_URL` | `redis://localhost:6379/0` | **Secret (if AUTH). Required.** In prod prefer `rediss://:<pw>@host:6379/0`. Set by the Helm chart when its bundled Valkey is enabled. |
+| `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | Results are ignored (`CELERY_TASK_IGNORE_RESULT=True`), so this DB stays empty. Set by the Helm chart when its bundled Valkey is enabled. |
 | `CELERY_TASK_ALWAYS_EAGER` | `False` | Run tasks inline — test-only; never `True` in prod. |
 
 ## 7. Email
@@ -110,6 +115,7 @@ end-to-end setup. All endpoints come from your provider's discovery document.
 | `EMAIL_HOST_PASSWORD` | *(empty)* | **Secret.** SMTP auth password. |
 | `EMAIL_USE_TLS` | `False` | STARTTLS on connect (mutually exclusive with `EMAIL_USE_SSL`). |
 | `EMAIL_USE_SSL` | `False` | Implicit TLS (usually port `465`). |
+| `EMAIL_TIMEOUT` | `30` | Seconds; bounds every SMTP operation so a hung relay cannot wedge a worker. |
 | `ADVISORYHUB_BASE_URL` | *(empty)* | Absolute-URL base for links in notification emails, e.g. `https://advisoryhub.example.org`. Empty keeps links site-relative (they won't resolve from a mail client). |
 
 ## 8. Publication Git repository
@@ -130,6 +136,8 @@ See [integrations.md §2](./integrations.md#2-publication-git-repository).
 | `PUB_CVE_PATH_TEMPLATE` | `cves/{year}/{bucket}/{cve_id}.json` | CVE-record path (mirrors the cvelistV5 layout); placeholders `{year}`, `{bucket}`, `{cve_id}`. |
 | `PUB_CVE_ASSIGNER_ORG_ID` | *(empty)* | **Required to publish a CVE-assigned advisory.** The EF CNA's v4 UUID — publishing fails loudly while empty. |
 | `PUB_CVE_ASSIGNER_SHORT_NAME` | `eclipse` | CNA short name written into the CVE record. |
+| `PUB_TASK_STALE_RUNNING_AFTER_SECONDS` | `1800` | The stale-task reaper (beat, every 10 min) fails a task still `running` this long after `started_at` (worker killed mid-run), so it stops blocking publish ([INV-PUB-7](../specification/invariant.md#inv-pub-7)). Must exceed the worker's hard time limit (660 s). |
+| `PUB_TASK_STALE_QUEUED_AFTER_SECONDS` | `7200` | Same for a task still `queued` after `created_at` (enqueue lost to a broker outage). Must exceed the broker visibility timeout (3600 s). |
 
 ## 9. GHSA / GitHub App & PMI
 
@@ -143,6 +151,11 @@ Off by default. See [integrations.md §3](./integrations.md#3-ghsa--github-app-o
 | `GITHUB_APP_PRIVATE_KEY` | *(empty)* | **Secret.** Inline key — dev fallback only; leave empty in prod. |
 | `GITHUB_APP_WEBHOOK_SECRET` | *(empty)* | **Secret.** HMAC key verifying inbound webhooks. |
 | `GITHUB_APP_API_BASE_URL` | `https://api.github.com` | Override for GitHub Enterprise. |
+| `GHSA_AUTO_PUBLISH_ENABLED` | `True` | Publish a GHSA-linked advisory when GitHub publishes it, and re-publish it when its synced content changes ([INV-GHSA-3](../specification/invariant.md#inv-ghsa-3)). `False` leaves only the admins' manual publish. |
+| `GHSA_SYNC_INTERVAL_HOURS` | `6` | Beat cadence of the reconcile poll re-syncing active GHSA-linked advisories. |
+| `GHSA_DISCOVERY_INTERVAL_HOURS` | `24` | Beat cadence of the full discovery sweep, the backstop for undelivered webhooks; on-demand discovery from the admin console is the primary path. |
+| `GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS` | `1800` | The CVE-push reaper (beat, every 10 min) fails a push still `running` this long, and clears the advisory's stuck "Pending" badge. Must exceed a push's worst case: no time limit, ~165 s (installation token, then 3 attempts of up to 40 s with backoff), more if GitHub answers with a long `Retry-After`; the Helm chart rejects 180 s or less. Database only: runs even with `GHSA_FEATURE_ENABLED` off. |
+| `GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS` | `7200` | Same for a push still `queued`. Must exceed the broker visibility timeout (3600 s). |
 | `PMI_API_BASE_URL` | `https://projects.eclipse.org/api` | Eclipse PMI (project↔repo) API. |
 | `PMI_API_TOKEN` | *(empty)* | **Secret (if set).** Usually blank — PMI is public. |
 | `PMI_SYNC_INTERVAL_HOURS` | `6` | Beat cadence for the repo-mirror refresh. |
@@ -177,16 +190,18 @@ to reach the configured LLM provider ([INV-SIM-2](../specification/invariant.md#
 | `SIMILARITY_LLM_TIMEOUT` | `120` | Per-request read timeout in seconds (connect timeout is fixed at 10). |
 | `SIMILARITY_CANDIDATE_LIMIT` | `60` | Max prefiltered candidates sent to the LLM judge call. |
 | `SIMILARITY_MIN_CONFIDENCE` | `20` | Store matches at/above this confidence (0–100). |
+| `SIMILARITY_CHECK_STALE_RUNNING_AFTER_SECONDS` | `1800` | The similarity reaper (beat, every 10 min) fails a check still `running` this long, so the panel's re-run button works again. Must exceed the worker's hard time limit (360 s). Database only: runs even with `SIMILARITY_CHECK_ENABLED` off. |
+| `SIMILARITY_CHECK_STALE_QUEUED_AFTER_SECONDS` | `7200` | Same for a check still `queued`. Must exceed the broker visibility timeout (3600 s). |
 
 ## 12. Public report intake
 
 | Variable | Default | Notes |
 |---|---|---|
-| `ALTCHA_HMAC_KEY` † | *(empty)* | **Secret.** Enables the self-hosted ALTCHA proof-of-work captcha on the public form for anonymous reporters; empty leaves the form captcha-free (honeypot + rate limits still apply). Widget assets are vendored and served same-origin — no CDN or CSP change. Replay protection uses the `default` cache (set `CACHE_URL` so it holds across processes). |
-| `RATELIMIT_INTAKE_ANON` † | `5/h` | Per-IP limit for anonymous report submission. |
-| `RATELIMIT_INTAKE_USER` † | `20/h` | Per-user limit for authenticated submission. |
-| `INTAKE_REPORT_RETENTION_DAYS` † | `365` | Horizon after which intake PII is scrubbed (see `prune_reports`). |
-| `INTAKE_DISABLED` † | `False` | Kill switch for the public `/report/` form. |
+| `ALTCHA_HMAC_KEY` | *(empty)* | **Secret.** Enables the self-hosted ALTCHA proof-of-work captcha on the public form for anonymous reporters; empty leaves the form captcha-free (honeypot + rate limits still apply). Widget assets are vendored and served same-origin — no CDN or CSP change. Replay protection uses the `default` cache (set `CACHE_URL` so it holds across processes). |
+| `RATELIMIT_INTAKE_ANON` | `5/h` | Per-IP limit for anonymous report submission. |
+| `RATELIMIT_INTAKE_USER` | `20/h` | Per-user limit for authenticated submission. |
+| `INTAKE_REPORT_RETENTION_DAYS` | `365` | Horizon after which intake PII is scrubbed (see `prune_reports`). |
+| `INTAKE_DISABLED` | `False` | Kill switch for the public `/report/` form. |
 
 ## 13. Logging & reverse proxy
 
@@ -211,7 +226,7 @@ See [observability.md](./observability.md).
 | `SENTRY_DSN` | *(empty)* | **Secret.** Empty disables Sentry. |
 | `SENTRY_ENVIRONMENT` | *(unset)* | Environment tag, e.g. `production`. |
 | `SENTRY_TRACES_SAMPLE_RATE` | `0` | Tracing sample rate (0.0–1.0). |
-| `SENTRY_RELEASE` † | *(unset)* | Optional release tag on Sentry events. Read straight from the OS env (`common/sentry.py`). |
+| `SENTRY_RELEASE` | *(unset)* | Optional release tag on Sentry events. Read straight from the OS env (`common/sentry.py`). |
 | `PROMETHEUS_WORKER_METRICS_PORT` | `0` | Set **on the worker only** (compose uses `9808`); `0` disables its exporter. |
 | `PROMETHEUS_MULTIPROC_DIR` | *(unset)* | **Required for multi-worker gunicorn.** A writable, empty-at-boot tmpfs so the custom `advisoryhub_*` counters aggregate across workers. Read straight from the OS env. |
 

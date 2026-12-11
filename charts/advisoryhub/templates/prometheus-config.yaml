@@ -1,0 +1,63 @@
+{{- if .Values.prometheus.enabled }}
+{{- /*
+Configuration of the bundled Prometheus (prometheus.enabled, dev/eval): the
+subchart mounts this ConfigMap at /etc/config instead of generating its own
+(prometheus.server.configMapOverrideName), so it scrapes exactly AdvisoryHub,
+with the job names the bundled rules and dashboards select on (the same ones
+the ServiceMonitors pin), and loads files/prometheus-rules.yaml — the copy of
+dev/observability/rules/ sync-guarded by dev/check_chart_assets.sh. Service
+discovery stays in the release namespace (the subchart binds the read-only
+`view` ClusterRole there).
+*/ -}}
+{{- $fullname := include "advisoryhub.fullname" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-%s" .Release.Name .Values.prometheus.server.configMapOverrideName }}
+  labels:
+    {{- include "advisoryhub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: prometheus-config
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 30s
+      evaluation_interval: 30s
+    rule_files:
+      - /etc/config/advisoryhub.rules.yml
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+      # web /metrics (django-prometheus HTTP/DB/cache series, gunicorn
+      # multiprocess counters), every web pod — scraped by pod IP, which the
+      # web pods add to ALLOWED_HOSTS (POD_IP).
+      - job_name: advisoryhub-web
+        metrics_path: /metrics
+        kubernetes_sd_configs:
+          - role: endpoints
+            namespaces:
+              names: [{{ .Release.Namespace | quote }}]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+            regex: {{ printf "%s-web;http" $fullname | quote }}
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+      {{- if .Values.metrics.enabled }}
+      # Worker exporter (advisoryhub_* publication / Celery task / backlog
+      # series), every worker pod.
+      - job_name: advisoryhub-worker
+        kubernetes_sd_configs:
+          - role: endpoints
+            namespaces:
+              names: [{{ .Release.Namespace | quote }}]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+            regex: {{ printf "%s-worker-metrics;metrics" $fullname | quote }}
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+      {{- end }}
+  advisoryhub.rules.yml: |
+    {{- .Files.Get "files/prometheus-rules.yaml" | nindent 4 }}
+{{- end }}

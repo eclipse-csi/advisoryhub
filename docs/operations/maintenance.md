@@ -12,7 +12,9 @@ container `exec`, a Kubernetes `Job`, etc.).
 
 ## 1. Backups & data integrity
 
-**PostgreSQL is the only stateful store you must back up.** Everything durable —
+**PostgreSQL is the only stateful store you must back up.** (The Helm chart's bundled
+PostgreSQL, `postgres.enabled`, is for dev/eval only: no backups, its PVC is the only
+copy — production runs an external, backed-up server.) Everything durable —
 advisories, versions, the audit log, grants, workflow state — lives there.
 
 - Use your platform's standard PostgreSQL backup (managed snapshots, `pg_dump`,
@@ -26,7 +28,9 @@ advisories, versions, the audit log, grants, workflow state — lives there.
 **Valkey / Redis is ephemeral** — it holds the Celery broker queue and the cache.
 You do not back it up. On loss, the cache simply rebuilds; *queued-but-not-started*
 tasks can be lost (in-flight tasks redeliver thanks to `acks_late`), but no durable
-state is affected because outcomes live on domain rows in Postgres.
+state is affected because outcomes live on domain rows in Postgres. The Helm chart's
+bundled Valkey keeps a small persistent volume only so queued tasks survive a pod
+restart; it needs no backup either.
 
 **The publication Git repository is external and self-authoritative** for the
 public output — it is backed up by its own hosting, not by AdvisoryHub. If history
@@ -63,7 +67,12 @@ schemas) are version-tracked by a scoped, self-hosted **Renovate** workflow
 installed on the repo: set repo **variable** `RENOVATE_APP_ID` and **secret**
 `RENOVATE_APP_PRIVATE_KEY` (App permissions: contents, pull-requests, issues — all
 write). Schema PRs auto-merge on green CI; frontend-asset PRs are review-only (manual
-smoke). The same workflow also bumps the `mise.toml` tool pins (grouped, review-only).
+smoke). The same workflow also bumps the `mise.toml` tool pins (grouped, review-only)
+and the Helm chart's subcharts — the bundled Valkey, PostgreSQL, Keycloak, Prometheus and Grafana in
+`charts/advisoryhub/Chart.yaml` and its `Chart.lock` (review-only:
+CI renders and validates the subcharts and installs Valkey and PostgreSQL on kind (chart-e2e), but
+runs neither Keycloak, Prometheus nor Grafana — check their changelogs,
+e.g. for changed security-context or configuration defaults).
 Trigger an on-demand or `dryRun` pass from the Actions tab; re-vendor locally
 with `mise run update-vendor`. See
 [contributing §6](../contributing/README.md#6-code-quality).

@@ -20,6 +20,9 @@ spec:
     metadata:
       labels:
         {{- include "advisoryhub.selectorLabels" (dict "ctx" . "component" "beat") | nindent 8 }}
+        {{- with include "advisoryhub.logCollectLabels" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- with .Values.beat.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -37,6 +40,7 @@ spec:
       securityContext:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
       terminationGracePeriodSeconds: {{ .Values.beat.terminationGracePeriodSeconds }}
+      {{- include "advisoryhub.waitForMigrations" (dict "ctx" . "workload" "beat") | nindent 6 }}
       containers:
         - name: beat
           image: {{ include "advisoryhub.image" . }}
@@ -57,14 +61,7 @@ spec:
           envFrom:
             {{- include "advisoryhub.envFrom" . | nindent 12 }}
           env:
-            - name: HOME
-              value: /tmp
-            {{- with .Values.beat.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "advisoryhub.dedupeEnv" (include "advisoryhub.beat.env" .) | nindent 12 }}
           # No probes on purpose: beat exposes no HTTP/TCP surface and
           # `celery inspect` targets workers. Its failure mode is crashing —
           # which the kubelet restarts — not hanging; an exec probe would cost
@@ -74,6 +71,7 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "advisoryhub.vault.syncVolumeMount" . | nindent 12 }}
             {{- with .Values.beat.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -81,6 +79,7 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: {{ .Values.beat.tmpSizeLimit }}
+        {{- include "advisoryhub.vault.syncVolume" . | nindent 8 }}
         {{- with .Values.beat.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

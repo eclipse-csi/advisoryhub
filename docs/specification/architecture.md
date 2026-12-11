@@ -280,7 +280,9 @@ Application-layer column encryption is **deliberately not used**. It would
 defeat credential theft only if the key lived in a different trust domain than
 the credential (a KMS/HSM); in this deployment the DB password and any
 encryption key are injected into the same pod from the same secret store
-(`config/settings/base.py`, `charts/advisoryhub/templates/secret-env.yaml`),
+(`config/settings/base.py`, `charts/advisoryhub/templates/secret-env.yaml` or,
+synced from Vault by the Vault Secrets Operator,
+`charts/advisoryhub/templates/vault-static-secrets.yaml`),
 so both leak by the same path, and a compromised app process holds the key
 regardless. It would also break load-bearing functionality: advisory search
 (`summary`/`details`/`aliases` `__icontains` in `advisories/views.py` and
@@ -830,7 +832,24 @@ Run a worker with `celery -A config worker -l info`. Run beat with
 **Ops:** the broker (db0), result backend (db1) and cache (db2) share one Valkey
 instance. Run it with `--maxmemory-policy noeviction` (the default) so an eviction
 can never silently drop broker messages or rate-limit/maintenance keys, and in prod
-use `rediss://` (TLS) + AUTH. `/readyz` can probe the broker when
+use `rediss://` (TLS) + AUTH. The Helm chart can bundle that instance (the
+official `valkey` chart, `valkey.enabled`, off by default): it wires the three URLs into
+web/worker/beat from the password Secret Valkey's `default` ACL user reads, and refuses
+to render values that set another eviction policy, no `maxmemory`, AUTH off or a `nopass`
+user (a check of the values as written, not of what an operator injects on purpose); it speaks plain `redis://` inside the cluster, so TLS or HA
+means disabling it for an external Valkey (`charts/advisoryhub/templates/_helpers.tpl`,
+`advisoryhub.validate` / `advisoryhub.valkeyEnv`). The chart can also bundle a dev/eval
+PostgreSQL (`postgres.enabled`, off by default — production uses an external one); it
+connects the app as a non-superuser role owning its database, so RLS stays enforced
+(§3.10), and a dev/eval Keycloak as OIDC provider (`keycloak.enabled`, off by default —
+production uses an external identity provider): the chart derives the `OIDC_OP_*`
+endpoints and generates the client secret, while the realm (demo credentials) is
+passed at install time and never ships in the chart. For dev/eval it can bundle a
+Prometheus and a Grafana too (`prometheus.enabled` / `grafana.enabled`, off by default
+— production uses the cluster's monitoring through the ServiceMonitors, PrometheusRule
+and dashboard ConfigMaps): the chart renders the Prometheus config (jobs
+`advisoryhub-web` / `advisoryhub-worker`, the bundled rules) with namespace-scoped
+discovery, and Grafana loads the bundled dashboards and datasource. `/readyz` can probe the broker when
 `READYZ_INCLUDE_BROKER=True` (off by default — see §7.3).
 
 ### 6.2 Beat schedule
@@ -927,7 +946,8 @@ hard-killed mid-push (`run_cve_push` has no `acks_late` → no
 redelivery) leaves the task `running` forever and the advisory's
 CVE-push badge stuck at "Pending". Thresholds:
 `GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS` (default 1800 s — a push
-is one GitHub API call bounded by the client's 10 s/30 s timeouts)
+is one GitHub API call of at most 3 attempts bounded by the client's
+10 s/30 s timeouts, about 165 s at worst short of a long `Retry-After`)
 from `started_at`, `GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS`
 (default 7200 s) from `created_at`. The advisory-badge flip is
 guarded against newer push tasks (§5.4). DB-only — no GitHub egress —
@@ -1102,7 +1122,11 @@ types.
 so a deploy that leaves it on the development default fails to boot),
 `DJANGO_TIME_ZONE`, `DATABASE_URL`,
 `CACHE_URL` (optional — falls back to LocMem), `LOG_FORMAT`
-(`json`/`plain`), `LOG_LEVEL`, `CSRF_TRUSTED_ORIGINS`.
+(`json`/`plain`), `LOG_LEVEL`, `CSRF_TRUSTED_ORIGINS`, `POD_IP` (set by the
+Helm chart on web from the downward API and appended to `ALLOWED_HOSTS`, so
+Prometheus can scrape `/metrics` by pod IP — the public-host list alone answers
+it with a 400 `DisallowedHost`; for a static scrape target on the web Service,
+the chart also adds that Service's in-cluster names to `DJANGO_ALLOWED_HOSTS`).
 
 **Reverse proxy / edge TLS.** `USE_X_FORWARDED_PROTO` (default False —
 trust the edge's `X-Forwarded-Proto` so `request.is_secure()` works

@@ -4,3 +4,7 @@
 *.tmp
 # CI render fixtures are repo tooling, not chart payload.
 ci/
+# Local minikube values (dev fixtures) — repo tooling, not chart payload.
+values-dev.yaml
+# helm-docs source of README.md — repo tooling, not chart payload.
+README.md.gotmpl

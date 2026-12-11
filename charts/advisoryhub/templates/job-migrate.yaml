@@ -1,21 +1,65 @@
 {{- if .Values.migrate.enabled }}
-# Database migrations as a Helm hook Job — runs exactly once per
-# install/upgrade, before the new pods roll out (an initContainer would run
-# once per pod per restart and race across replicas). Old pods keep serving
-# while migrations apply: migrations must stay backward-compatible one
-# release back (see the chart README).
-apiVersion: batch/v1
-kind: Job
+{{- /*
+When the release itself creates the database (postgres.enabled) or the env
+Secret (vault.enabled — written by the Vault Secrets Operator from a
+VaultStaticSecret), neither exists before Helm applies the release. The
+install — and an upgrade that enables either, or for Vault one that changes the
+Vault source or the env keys copied (advisoryhub.migrate.withRelease) — then
+renders this Job as a plain release resource, created alongside them:
+it waits for the database (initContainer) / the Secret synced by VSO
+(advisoryhub.vault.syncVolume), migrates, and the app pods wait for it in
+their wait-for-migrations initContainer. Not a
+post-install hook: `helm install --wait` only runs those once the pods are
+ready — which they never become before the migrations: a deadlock. Every
+other upgrade is a pre-upgrade hook, as always.
+*/}}
+{{- $withRelease := include "advisoryhub.migrate.withRelease" . }}
+{{- $hookServiceAccount := and .Values.serviceAccount.create (not $withRelease) }}
+{{- if $hookServiceAccount }}
+# The pods' ServiceAccount is a regular release resource, created only after
+# the pre-install hooks: a hook Job using it could not create its pod on a
+# fresh install ("serviceaccount not found"). The hook Job gets its own,
+# created just before it with the same annotations, deleted with it on
+# success.
+apiVersion: v1
+kind: ServiceAccount
 metadata:
   name: {{ include "advisoryhub.fullname" . }}-migrate
   labels:
     {{- include "advisoryhub.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate
   annotations:
+    {{- with .Values.serviceAccount.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+# The app never talks to the Kubernetes API.
+automountServiceAccountToken: false
+---
+{{- end }}
+# Database migrations — run exactly once per install/upgrade, before the new
+# pods serve (an initContainer would run once per pod per restart and race
+# across replicas; the pods' wait-for-migrations initContainer only checks).
+# Old pods keep serving while migrations apply: migrations must stay
+# backward-compatible one release back (see the chart README).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # <fullname>-migrate as a hook, <fullname>-migrate-<revision> with the
+  # release (advisoryhub.migrate.jobName).
+  name: {{ include "advisoryhub.migrate.jobName" . }}
+  labels:
+    {{- include "advisoryhub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  {{- if not $withRelease }}
+  annotations:
     "helm.sh/hook": pre-install,pre-upgrade
     "helm.sh/hook-weight": "1"
     # Failed Jobs persist for debugging; the next attempt replaces them.
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+  {{- end }}
 spec:
   backoffLimit: {{ .Values.migrate.backoffLimit }}
   activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
@@ -23,15 +67,51 @@ spec:
     metadata:
       labels:
         {{- include "advisoryhub.selectorLabels" (dict "ctx" . "component" "migrate") | nindent 8 }}
+        {{- with include "advisoryhub.logCollectLabels" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
     spec:
       restartPolicy: Never
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "advisoryhub.serviceAccountName" . }}
+      serviceAccountName: {{ ternary (printf "%s-migrate" (include "advisoryhub.fullname" .)) (include "advisoryhub.serviceAccountName" .) $hookServiceAccount }}
       securityContext:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
+      {{- if .Values.postgres.enabled }}
+      # On install the bundled PostgreSQL starts alongside this Job:
+      # wait until it accepts TCP connections (its entrypoint only listens on
+      # TCP once initdb — including the app-role creation — is done). Python,
+      # not sh: the image has no shell.
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ include "advisoryhub.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - python
+            - -c
+            - |
+              import socket, sys, time
+              host, port = sys.argv[1], int(sys.argv[2])
+              for _ in range(150):
+                  try:
+                      socket.create_connection((host, port), timeout=2).close()
+                      sys.exit(0)
+                  except OSError:
+                      time.sleep(2)
+              sys.exit(f"PostgreSQL {host}:{port} still unreachable")
+            - {{ include "advisoryhub.postgres.host" . | quote }}
+            - {{ include "advisoryhub.postgres.port" . | quote }}
+          securityContext:
+            {{- include "advisoryhub.containerSecurityContext" . | nindent 12 }}
+          env:
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
       containers:
         - name: migrate
           image: {{ include "advisoryhub.image" . }}
@@ -42,18 +122,10 @@ spec:
           args: ["python", "manage.py", "migrate", "--noinput"]
           securityContext:
             {{- include "advisoryhub.containerSecurityContext" . | nindent 12 }}
-          # Pre-install hooks run before regular release resources exist, so
-          # the ConfigMap can't be envFrom'd — the same env map is inlined.
+          # The env map inlined (no ConfigMap at pre-install) — see
+          # advisoryhub.migrate.env.
           env:
-            - name: HOME
-              value: /tmp
-            {{- range $key, $value := include "advisoryhub.envMap" . | fromYaml }}
-            - name: {{ $key }}
-              value: {{ $value | quote }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "advisoryhub.dedupeEnv" (include "advisoryhub.migrate.env" .) | nindent 12 }}
           {{- $envSecret := include "advisoryhub.envSecretName" . }}
           {{- if or $envSecret .Values.extraEnvFrom }}
           envFrom:
@@ -72,7 +144,9 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "advisoryhub.vault.syncVolumeMount" . | nindent 12 }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "advisoryhub.vault.syncVolume" . | nindent 8 }}
 {{- end }}

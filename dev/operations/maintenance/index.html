@@ -1554,7 +1554,9 @@ and every other stage builds <code>FROM &lt;alias&gt;</code>. <code>dev/check_do
 the Python patch in the DHI tags equals <code>.python-version</code>. Dependabot bumps only the
 tag, so a DHI base-image PR <strong>fails CI until you push a matching <code>.python-version</code>
 bump</strong> to it, plus a newer <code>uv</code> pin in <code>mise.toml</code> if the current one can't download
-that CPython yet (<code>uv python list --only-downloads</code>). Dependabot proposes only DHI
+that CPython yet (<code>uv python list --only-downloads</code>). If no released <code>uv</code> can download
+it yet, revert the DHI tags on that PR to the current patch (keeping its other bumps);
+Dependabot re-proposes the Python patch later. Dependabot proposes only DHI
 <strong>patch</strong> bumps: Python minor/major tag updates are ignored in <code>.github/dependabot.yml</code>,
 because a new Python minor also moves <code>requires-python</code> in <code>pyproject.toml</code> and <code>uv.lock</code>
 and is done by hand.</p>

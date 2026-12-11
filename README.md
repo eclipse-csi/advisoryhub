@@ -71,7 +71,7 @@ docker compose exec web python manage.py seed_demo \
 ```
 
 The app is served at <http://localhost:8000>. Sign in with
-`alice@example.org` / `correcthorsebatterystaple` and walk a
+`alice` / `correcthorsebatterystaple` and walk a
 draft → review → publish flow end-to-end.
 
 Everything else a developer needs — the reset flow, the optional

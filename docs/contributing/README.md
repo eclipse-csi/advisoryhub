@@ -48,7 +48,7 @@ docker compose exec web python manage.py seed_demo \
 ```
 
 The app is served at <http://localhost:8000>. Sign in with
-`alice@example.org` / `correcthorsebatterystaple` (the demo users seeded
+`alice` / `correcthorsebatterystaple` (the demo users seeded
 by `dev/kanidm/setup.sh` align 1:1 with what `seed_demo` creates Django-side)
 and walk a draft → review → publish flow end-to-end.
 

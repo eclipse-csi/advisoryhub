@@ -60,7 +60,7 @@ docker compose exec web python manage.py seed_demo --with-publish-repo /tmp/advi
 docker compose down -v && docker compose build && docker compose up -d kanidm && bash dev/kanidm/setup.sh && docker compose up
 ```
 
-Demo login: `alice@example.org` / `correcthorsebatterystaple` (created by `dev/kanidm/setup.sh` to match `seed_demo`).
+Demo login: `alice` / `correcthorsebatterystaple` (created by `dev/kanidm/setup.sh` to match `seed_demo`).
 
 ### mise (optional task runner)
 

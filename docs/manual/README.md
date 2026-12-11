@@ -86,7 +86,7 @@ administrator), **Notification settings**, and **Sign out**.
 **Signing out** ends your session; you land on a signed-out confirmation page.
 
 > **Local development.** The docker-compose dev stack seeds a demo login —
-> `alice@example.org` / `correcthorsebatterystaple` — backed by the bundled
+> `alice` / `correcthorsebatterystaple` — backed by the bundled
 > Kanidm identity provider. This applies to local dev only; production uses the
 > real Eclipse identity provider.
 

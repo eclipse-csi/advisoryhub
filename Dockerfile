@@ -36,12 +36,12 @@ FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38
 # The Python patch in the tag MUST equal .python-version (guarded): a
 # Dependabot tag bump fails CI until .python-version (and, if its CPython
 # list lags, mise's uv pin) is bumped on the same PR.
-FROM dhi.io/python:3.14.11-debian13-dev@sha256:9acd777fa1284741006f7dabed2150c2938861ce3b4e675d6d9ef581269a4ba8 AS dhi-dev
+FROM dhi.io/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e AS dhi-dev
 
 # DHI runtime variant: what actually deploys. git/ssh/libnss_wrapper come
 # from the runtime-deps stage (same Debian 13 release line, so any
 # overwritten library is byte-identical). Same Python-patch rule as above.
-FROM dhi.io/python:3.14.11-debian13@sha256:753c5a4bd29e9f810a62ece999660d09c1a92c8b2854a13eb646bfb89f8b58a0 AS dhi-runtime
+FROM dhi.io/python:3.14.10-debian13@sha256:814e5be216d2488f8df21303580f18d05273068841f0de5e1676e215c074ac5d AS dhi-runtime
 
 # ---------------------------------------------------------------------------
 # dev — used by docker-compose (build target: dev)

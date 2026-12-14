@@ -19,19 +19,35 @@ spec:
     {{- if .Values.networkPolicy.egress }}
     - Egress
     {{- end }}
+  # A rule is rendered only for a non-empty peer list: `from: []` would admit
+  # every source. No rule at all = no ingress.
   ingress:
+    {{- with .Values.networkPolicy.ingressControllerPeers }}
     # Router/ingress-controller → web (app traffic).
     - from:
-        {{- toYaml .Values.networkPolicy.ingressControllerPeers | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
       ports:
         - port: 8000
           protocol: TCP
+    {{- end }}
+    {{- with .Values.networkPolicy.monitoringPeers }}
     # Prometheus → web /metrics.
     - from:
-        {{- toYaml .Values.networkPolicy.monitoringPeers | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
       ports:
         - port: 8000
           protocol: TCP
+    {{- end }}
+    {{- if .Values.tests.enabled }}
+    # `helm test` pod (templates/tests/test-connection.yaml) → web /healthz.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "advisoryhub.selectorLabels" (dict "ctx" . "component" "test") | nindent 14 }}
+      ports:
+        - port: 8000
+          protocol: TCP
+    {{- end }}
   {{- with .Values.networkPolicy.egress }}
   egress:
     {{- toYaml . | nindent 4 }}
@@ -53,10 +69,11 @@ spec:
     - Egress
     {{- end }}
   ingress:
-    {{- if .Values.metrics.enabled }}
+    {{- $monitoring := .Values.networkPolicy.monitoringPeers }}
+    {{- if and .Values.metrics.enabled $monitoring }}
     # Prometheus → worker exporter; nothing else may connect.
     - from:
-        {{- toYaml .Values.networkPolicy.monitoringPeers | nindent 8 }}
+        {{- toYaml $monitoring | nindent 8 }}
       ports:
         - port: {{ .Values.metrics.workerPort }}
           protocol: TCP

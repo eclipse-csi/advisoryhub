@@ -172,7 +172,7 @@ TLS-redirect at the edge is the ingress controller's job; the app's
    (RollingUpdate, 120 s warm shutdown for in-flight publications), beat
    (singleton, Recreate).
 3. `helm test advisoryhub -n advisoryhub` curls `/healthz` through the web
-   Service.
+   Service (the web NetworkPolicy admits the test pod).
 
 Verify:
 
@@ -229,13 +229,59 @@ on those names. On OKD, enable
 [user-workload monitoring](https://docs.okd.io/latest/observability/monitoring/enabling-monitoring-for-user-defined-projects.html)
 and drop the `labels`.
 
+**Without the prometheus-operator.** Point your Prometheus at every pod, not at
+the Service, with Kubernetes service discovery confined to the release
+namespace (`<release>` stands for the
+chart's full name, `advisoryhub` for a release named `advisoryhub`):
+
+```yaml
+scrape_configs:
+  - job_name: advisoryhub-web            # the name the bundled rules and dashboards select
+    metrics_path: /metrics
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces: { names: [<namespace>] }
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+        regex: <release>-web;http
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+  - job_name: advisoryhub-worker         # needs metrics.enabled (the default)
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces: { names: [<namespace>] }
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+        regex: <release>-worker-metrics;metrics
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+```
+
+Its service account needs `list` and `watch` on the endpoints, services and
+pods of the namespace (a RoleBinding to the built-in `view` ClusterRole grants
+them, among others). Such a scrape sends `Host: <pod-ip>:8000`: web pods add
+their own IP to `ALLOWED_HOSTS` (`POD_IP`, set by the chart), so it is accepted.
+
+A `static_configs` target on the Service (`<release>-web.<namespace>:8000`)
+needs no permission, and its `Host` is accepted too: the chart adds the web
+Service's in-cluster names to `DJANGO_ALLOWED_HOSTS`. But the Service sends each
+scrape to one pod, all under one `instance`: with more than one web replica
+(`web.replicaCount` is 2) the series jump from pod to pod, counters seem to
+reset, and `rate()`, the alert rules and the dashboards go wrong. Use it only
+with a single web replica, and the same for the worker exporter
+(`<release>-worker-metrics:9808`) with a single worker. With
+`networkPolicy.enabled`, `networkPolicy.monitoringPeers` must select the
+Prometheus pods either way.
+
 `networkPolicy.enabled=true` adds ingress-only policies (router → web :8000,
 monitoring → metrics, beat fully closed). Egress stays open by default —
 restrict it with `networkPolicy.egress` to the endpoints the deployment
-actually uses: PostgreSQL, Valkey, the OIDC provider, the SMTP relay, the
-publication Git remote, plus — when the optional features are enabled — the
-GitHub API (GHSA), the Eclipse API (roster sync), and the LLM provider
-(similarity; worker egress).
+actually uses: PostgreSQL, Valkey, the OIDC provider,
+the SMTP relay, the publication Git remote, DNS, plus — when the optional
+features are enabled — the GitHub API (GHSA), the Eclipse API (roster sync),
+and the LLM provider (similarity; worker egress).
 
 ## 8. Chart development
 

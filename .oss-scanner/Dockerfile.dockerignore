@@ -1,0 +1,32 @@
+# Used instead of the repository's .dockerignore when BuildKit builds .oss-scanner/Dockerfile.
+# The scanner needs the whole checkout, tests included: only leave out local secrets, local configuration and host
+# build output, as listed in .gitignore.
+
+# secrets and local configuration; .git/config may hold credentials in remote URLs
+**/.env
+**/.env.*
+!.env.example
+**/*.pem
+**/*.key
+mise.local.toml
+.claude/settings.local.json
+TODO.md
+.git/config
+
+# local data and host build output
+**/*.sqlite3
+sbom.cdx.json
+staticfiles
+site
+.coverage
+htmlcov
+.pytest_cache
+.mypy_cache
+.ruff_cache
+**/*.egg-info
+**/.venv
+**/venv
+**/node_modules
+**/__pycache__
+**/*.py[cod]
+**/.DS_Store

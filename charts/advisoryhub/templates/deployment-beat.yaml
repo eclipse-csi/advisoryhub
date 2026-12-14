@@ -57,14 +57,7 @@ spec:
           envFrom:
             {{- include "advisoryhub.envFrom" . | nindent 12 }}
           env:
-            - name: HOME
-              value: /tmp
-            {{- with .Values.beat.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "advisoryhub.dedupeEnv" (include "advisoryhub.beat.env" .) | nindent 12 }}
           # No probes on purpose: beat exposes no HTTP/TCP surface and
           # `celery inspect` targets workers. Its failure mode is crashing —
           # which the kubelet restarts — not hanging; an exec probe would cost

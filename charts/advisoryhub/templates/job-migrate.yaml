@@ -42,18 +42,10 @@ spec:
           args: ["python", "manage.py", "migrate", "--noinput"]
           securityContext:
             {{- include "advisoryhub.containerSecurityContext" . | nindent 12 }}
-          # Pre-install hooks run before regular release resources exist, so
-          # the ConfigMap can't be envFrom'd — the same env map is inlined.
+          # The env map inlined (no ConfigMap at pre-install) — see
+          # advisoryhub.migrate.env.
           env:
-            - name: HOME
-              value: /tmp
-            {{- range $key, $value := include "advisoryhub.envMap" . | fromYaml }}
-            - name: {{ $key }}
-              value: {{ $value | quote }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "advisoryhub.dedupeEnv" (include "advisoryhub.migrate.env" .) | nindent 12 }}
           {{- $envSecret := include "advisoryhub.envSecretName" . }}
           {{- if or $envSecret .Values.extraEnvFrom }}
           envFrom:

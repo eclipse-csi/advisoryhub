@@ -264,7 +264,7 @@ with a `# --` comment (`# @default --` when the default is computed,
 | secrets.files.githubAppPrivateKey | string | `""` | GitHub App private key (PEM), for `files.create`. |
 | secrets.files.mountPath | string | `"/etc/advisoryhub/keys"` | Mount path of the key files in web and worker. |
 | secrets.files.defaultMode | int | `0440` | File mode — `0440`, not `0400`: Secret-volume files are root-owned and the arbitrary runtime UID reads them through the fsGroup (ssh's key-permission check only applies to keys the caller owns). |
-| extraEnv | list | `[]` | Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. |
+| extraEnv | list | `[]` | Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name, keeping its position; a reference to that name in its value (`HOME: $(HOME)/custom`) resolves to the replaced value. |
 | extraEnvFrom | list | `[]` | Extra `envFrom` sources for every container, e.g. `[{secretRef: {name: another-secret}}]`. |
 | web.replicaCount | int | `2` | web (gunicorn) replicas. |
 | web.gunicornWorkers | int | `4` | gunicorn workers per pod (`WEB_CONCURRENCY`). |
@@ -289,7 +289,7 @@ with a `# --` comment (`# @default --` when the default is computed,
 | web.affinity | object | `{}` | web affinity. |
 | web.topologySpreadConstraints | list | `[]` | web topologySpreadConstraints. |
 | web.priorityClassName | string | `""` | web priorityClassName. |
-| web.extraEnv | list | `[]` | Extra env for web only. |
+| web.extraEnv | list | `[]` | Extra env for web only — wins over `extraEnv` and the chart's variables of the same name. |
 | web.extraVolumes | list | `[]` | Extra volumes for web. |
 | web.extraVolumeMounts | list | `[]` | Extra volume mounts for web. |
 | worker.replicaCount | int | `1` | Celery worker replicas. |
@@ -310,7 +310,7 @@ with a `# --` comment (`# @default --` when the default is computed,
 | worker.affinity | object | `{}` | worker affinity. |
 | worker.topologySpreadConstraints | list | `[]` | worker topologySpreadConstraints. |
 | worker.priorityClassName | string | `""` | worker priorityClassName. |
-| worker.extraEnv | list | `[]` | Extra env for the worker only. |
+| worker.extraEnv | list | `[]` | Extra env for the worker only — wins over `extraEnv` and the chart's variables of the same name. |
 | worker.extraVolumes | list | `[]` | Extra volumes for the worker. |
 | worker.extraVolumeMounts | list | `[]` | Extra volume mounts for the worker. |
 | beat.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"50m","memory":"256Mi"}}` | beat resources. |
@@ -322,7 +322,7 @@ with a `# --` comment (`# @default --` when the default is computed,
 | beat.tolerations | list | `[]` | beat tolerations. |
 | beat.affinity | object | `{}` | beat affinity. |
 | beat.priorityClassName | string | `""` | beat priorityClassName. |
-| beat.extraEnv | list | `[]` | Extra env for beat only. |
+| beat.extraEnv | list | `[]` | Extra env for beat only — wins over `extraEnv` and the chart's variables of the same name. |
 | beat.extraVolumes | list | `[]` | Extra volumes for beat. |
 | beat.extraVolumeMounts | list | `[]` | Extra volume mounts for beat. |
 | migrate.enabled | bool | `true` | Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies. |

@@ -253,7 +253,7 @@ secrets:
     # @default -- `0440`
     defaultMode: 0440
 
-# -- Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included.
+# -- Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name, keeping its position; a reference to that name in its value (`HOME: $(HOME)/custom`) resolves to the replaced value.
 extraEnv: []
 # -- Extra `envFrom` sources for every container, e.g. `[{secretRef: {name: another-secret}}]`.
 extraEnvFrom: []
@@ -330,7 +330,7 @@ web:
   topologySpreadConstraints: []
   # -- web priorityClassName.
   priorityClassName: ""
-  # -- Extra env for web only.
+  # -- Extra env for web only — wins over `extraEnv` and the chart's variables of the same name.
   extraEnv: []
   # -- Extra volumes for web.
   extraVolumes: []
@@ -385,7 +385,7 @@ worker:
   topologySpreadConstraints: []
   # -- worker priorityClassName.
   priorityClassName: ""
-  # -- Extra env for the worker only.
+  # -- Extra env for the worker only — wins over `extraEnv` and the chart's variables of the same name.
   extraEnv: []
   # -- Extra volumes for the worker.
   extraVolumes: []
@@ -419,7 +419,7 @@ beat:
   affinity: {}
   # -- beat priorityClassName.
   priorityClassName: ""
-  # -- Extra env for beat only.
+  # -- Extra env for beat only — wins over `extraEnv` and the chart's variables of the same name.
   extraEnv: []
   # -- Extra volumes for beat.
   extraVolumes: []

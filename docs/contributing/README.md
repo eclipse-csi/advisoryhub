@@ -78,7 +78,7 @@ mise run migrate && mise run seed
 `mise tasks` lists them all (`test`, `lint`, `fix`, `typecheck`, `ty`,
 `check`, `build`, `reset`, `docs-build`, `docs-serve`, …). mise is a convenience wrapper only: dev-tool versions live in
 `uv.lock`, the Python version in `.python-version`, the bootstrap/chart/release
-binaries (`uv`, `prek`, `helm`, `kubeconform`, `git-cliff`, `trivy`) are exact-pinned
+binaries (`uv`, `prek`, `helm`, `kubeconform`, `helm-docs`, `git-cliff`, `trivy`) are exact-pinned
 in `mise.toml`, and CI runs these same tasks —
 the raw `uv` / `docker compose` commands above stay canonical.
 

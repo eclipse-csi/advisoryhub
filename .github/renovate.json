@@ -14,7 +14,7 @@
     },
     {
       "customType": "regex",
-      "description": "mise.toml [tools] exact pins (uv, prek, helm, kubeconform, git-cliff, trivy). Regex, not the native mise manager: Renovate v46 has no short-name mapping for prek/kubeconform/git-cliff and would silently skip them.",
+      "description": "mise.toml [tools] exact pins (uv, prek, helm, kubeconform, helm-docs, git-cliff, trivy). Regex, not the native mise manager: Renovate v46 has no short-name mapping for prek/kubeconform/git-cliff and would silently skip them.",
       "managerFilePatterns": ["/(^|/)mise\\.toml$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\s*\\n[\\w-]+\\s*=\\s*\"(?<currentValue>[^\"]+)\""
@@ -43,7 +43,7 @@
       }
     },
     {
-      "description": "mise toolchain: one grouped weekly PR, never auto-merge — helm/kubeconform are CI-exercised, but git-cliff/trivy only run at release time, so green CI can't vouch for them.",
+      "description": "mise toolchain: one grouped weekly PR, never auto-merge — helm/kubeconform/helm-docs are CI-exercised, but git-cliff/trivy only run at release time, so green CI can't vouch for them.",
       "matchFileNames": ["mise.toml"],
       "groupName": "mise toolchain",
       "automerge": false

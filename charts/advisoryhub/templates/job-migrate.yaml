@@ -1,4 +1,28 @@
 {{- if .Values.migrate.enabled }}
+{{- if .Values.serviceAccount.create }}
+# The pods' ServiceAccount is a regular release resource, created only after
+# the pre-install hooks: a hook Job using it could not create its pod on a
+# fresh install ("serviceaccount not found"). The hook Job gets its own,
+# created just before it with the same annotations, deleted with it on
+# success.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "advisoryhub.fullname" . }}-migrate
+  labels:
+    {{- include "advisoryhub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    {{- with .Values.serviceAccount.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+# The app never talks to the Kubernetes API.
+automountServiceAccountToken: false
+---
+{{- end }}
 # Database migrations as a Helm hook Job — runs exactly once per
 # install/upgrade, before the new pods roll out (an initContainer would run
 # once per pod per restart and race across replicas). Old pods keep serving
@@ -23,13 +47,16 @@ spec:
     metadata:
       labels:
         {{- include "advisoryhub.selectorLabels" (dict "ctx" . "component" "migrate") | nindent 8 }}
+        {{- with include "advisoryhub.logCollectLabels" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
     spec:
       restartPolicy: Never
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "advisoryhub.serviceAccountName" . }}
+      serviceAccountName: {{ ternary (printf "%s-migrate" (include "advisoryhub.fullname" .)) (include "advisoryhub.serviceAccountName" .) .Values.serviceAccount.create }}
       securityContext:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
       containers:

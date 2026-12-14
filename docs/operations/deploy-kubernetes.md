@@ -165,7 +165,10 @@ TLS-redirect at the edge is the ingress controller's job; the app's
 
 1. **pre-install/pre-upgrade hook**: a Job runs
    `python manage.py migrate --noinput` (and, when `secrets.create` is used,
-   the chart-managed Secret is hook-created first). Old pods keep serving
+   the chart-managed Secret is hook-created first). It runs before any
+   release resource exists, so with `serviceAccount.create` it gets its own
+   hook ServiceAccount, `<fullname>-migrate` (same annotations, deleted once
+   the Job succeeds), rather than the pods' one. Old pods keep serving
    while migrations run, so **migrations must stay backward-compatible one
    release back**; destructive schema changes need a two-release dance.
 2. Deployments roll: web (RollingUpdate, `maxUnavailable: 0`), worker
@@ -174,13 +177,24 @@ TLS-redirect at the edge is the ingress controller's job; the app's
 3. `helm test advisoryhub -n advisoryhub` curls `/healthz` through the web
    Service (the web NetworkPolicy admits the test pod).
 
+**Pin the image by digest in production**: set `image.digest` to the digest
+the release notes list (`ghcr.io/eclipse-csi/advisoryhub:X.Y.Z@sha256:…`,
+cosign-signed — see the chart README's *Image* section for `cosign verify`).
+The pods then run `…:X.Y.Z@sha256:…`: the digest is what is pulled, the tag
+keeps the version readable. Local deployments leave it empty.
+
 Verify:
 
 ```sh
-kubectl -n advisoryhub logs job/advisoryhub-migrate
 kubectl -n advisoryhub get deploy,po -l app.kubernetes.io/instance=advisoryhub
 curl -fsS https://advisoryhub.apps.<cluster-domain>/healthz
 ```
+
+The migration logs are in
+`kubectl -n advisoryhub logs --tail=100 -l app.kubernetes.io/instance=advisoryhub,app.kubernetes.io/component=migrate`
+(`--tail`, as with a selector `kubectl logs` shows only the last 10 lines)
+while the Job exists: Helm deletes the hook Job (`advisoryhub-migrate`), with
+its logs, once it succeeds, and keeps a failed one until the next attempt.
 
 First-run only: complete the
 [production bootstrap](./installation.md#2-production-first-run-bootstrap) —
@@ -197,7 +211,9 @@ admin group in the IdP, log in, create projects.
   rather degrade than drop out of rotation), startup probe with a 150 s
   budget. All probes send an explicit `Host:` header (kubelet probes use the
   pod IP, which `ALLOWED_HOSTS` would reject). Scale via `web.replicaCount`
-  or `web.autoscaling`; a PDB keeps 1 available.
+  or `web.autoscaling`; a PDB keeps 1 available, and the replicas are
+  soft-spread across nodes (`web.spreadAcrossNodes`, `ScheduleAnyway`;
+  replace it with `web.topologySpreadConstraints`, e.g. for zones).
 - **worker** — TCP probe on the metrics port; scale via
   `worker.replicaCount`/`autoscaling` (CPU is a weak proxy for queue depth —
   consider KEDA). `worker.tmpSizeLimit` (default 1Gi) bounds the emptyDir the
@@ -274,6 +290,10 @@ with a single web replica, and the same for the worker exporter
 (`<release>-worker-metrics:9808`) with a single worker. With
 `networkPolicy.enabled`, `networkPolicy.monitoringPeers` must select the
 Prometheus pods either way.
+
+**Logs**: `logging.grafanaCollect.enabled` labels the app pods
+`logging.grafana.com/collect: "true"`, for a Grafana log collector (Alloy,
+k8s-monitoring) that discovers pods by that label.
 
 `networkPolicy.enabled=true` adds ingress-only policies (router → web :8000,
 monitoring → metrics, beat fully closed). Egress stays open by default —

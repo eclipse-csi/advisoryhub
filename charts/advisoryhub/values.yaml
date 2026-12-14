@@ -21,8 +21,15 @@ image:
   # -- Image tag.
   # @default -- the chart `appVersion`
   tag: ""
+  # -- Image digest (`sha256:…`). When set the pods pull `repository:tag@digest` — the immutable, cosign-signed image of the release (its digest is in the release notes) — while the tag keeps the version readable. Empty: `repository:tag`.
+  digest: ""
   # -- Image pull policy.
   pullPolicy: IfNotPresent
+
+logging:
+  grafanaCollect:
+    # -- Label the app pods (web, worker, beat, migrate) `logging.grafana.com/collect: "true"`, the label a Grafana log collector (Grafana Alloy, k8s-monitoring) discovers pods by.
+    enabled: false
 
 # -- Pull secrets — needed for ghcr.io images of a private repository, e.g. `[{name: ghcr-pull}]`.
 imagePullSecrets: []
@@ -33,7 +40,7 @@ nameOverride: ""
 fullnameOverride: ""
 
 serviceAccount:
-  # -- Create the ServiceAccount the pods run as.
+  # -- Create the pods' ServiceAccount. The migrate Job, when a pre-install/pre-upgrade hook, then gets its own: `<fullname>-migrate`, a hook created just before it with the same annotations and deleted once it succeeds — the pods' one does not exist yet at pre-install.
   create: true
   # -- ServiceAccount name.
   # @default -- the release fullname
@@ -388,7 +395,9 @@ web:
   tolerations: []
   # -- web affinity.
   affinity: {}
-  # -- web topologySpreadConstraints.
+  # -- Soft-spread the web pods across nodes (`kubernetes.io/hostname`, `ScheduleAnyway` — never blocks scheduling, so a preference, not a guarantee) when `web.topologySpreadConstraints` is empty.
+  spreadAcrossNodes: true
+  # -- web topologySpreadConstraints — replaces the `spreadAcrossNodes` default (e.g. to also spread across zones).
   topologySpreadConstraints: []
   # -- web priorityClassName.
   priorityClassName: ""

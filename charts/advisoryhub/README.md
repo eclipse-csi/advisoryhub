@@ -4,7 +4,8 @@ Deploys AdvisoryHub — web (gunicorn), Celery worker, Celery beat — from the
 single image published at `ghcr.io/eclipse-csi/advisoryhub`, plus a migration
 hook Job, Route/Ingress exposure, probes, PDB/HPA, NetworkPolicies, an
 optional bundled Valkey (Celery broker, results, cache) and, for dev/eval,
-PostgreSQL, and optional prometheus-operator / Grafana
+PostgreSQL, secrets synced
+from Vault (Vault Secrets Operator), and optional prometheus-operator / Grafana
 wiring for the cluster's own monitoring.
 
 End-to-end walkthrough (OKD and vanilla Kubernetes):
@@ -58,13 +59,16 @@ value is passed to it; the chart only overrides what AdvisoryHub depends on:
   the env Secret: the chart refuses to render while the env Secret still
   holds `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` or `CACHE_URL`. It
   checks `secrets.values` with `secrets.create`, and the key names of the
-  `secrets.existingSecret` Secret through `lookup` (helm CLI).
-  **Switching a release from an external Valkey/Redis to the bundled
+  `secrets.existingSecret` Secret through `lookup` (helm CLI); with
+  `vault.enabled` the three keys are simply not copied from
+  Vault. **Switching a release from an external Valkey/Redis to the bundled
   one**: remove the three URLs from the env Secret first; tasks still queued
   on the old broker are not moved, and the cache (maintenance flag included)
   starts empty.
 - **The migrate hook Job gets no Valkey env**: migrations need neither
   broker nor cache, and at pre-install the password Secret doesn't exist.
+- **The password can come from Vault** (`vault.valkeyPassword`) instead of
+  the chart's generated one: rotated there, Valkey and the pods restart on it.
 - **Its own ServiceAccount, no token** (`valkey.serviceAccount.create`):
   Valkey never talks to the Kubernetes API.
 - **`maxmemory-policy noeviction` and `maxmemory` are checked.** Both are
@@ -114,7 +118,7 @@ value is passed to it; the chart only overrides what AdvisoryHub depends on:
 `postgres.enabled: true` (off by default) adds the [cloudpirates `postgres`
 chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres)
 (pinned like Valkey). Production keeps PostgreSQL external — a managed or
-operated server with backups, `DATABASE_URL` in the env Secret.
+operated server with backups, `DATABASE_URL` in the env Secret / Vault.
 
 - **The app connects as a non-superuser role owning its database**: the
   subchart's `customUser` (`advisoryhub`/`advisoryhub` by default), created
@@ -143,7 +147,117 @@ operated server with backups, `DATABASE_URL` in the env Secret.
   `route.openshift.io` API (or with `postgres.targetPlatform: openshift`), so
   `restricted-v2` assigns them.
 
+## Secrets from Vault (`vault.*`)
+
+`vault.enabled: true` syncs the secrets from Vault (KV v2) through the
+[Vault Secrets Operator](https://developer.hashicorp.com/vault/docs/platform/k8s/vso)
+— the eclipse-csi otterdog chart's pattern — instead of Secrets you create:
+a `VaultAuth` (Kubernetes method, role bound to `vault.serviceAccountName`,
+default `secrets-manager-sa`; named `<fullname>-vault-auth`) and one
+`VaultStaticSecret` per Kubernetes
+Secret, all from **one KV v2 entry**, `<secretMount>/<secretPath>` (e.g.
+`csi/advisoryhub/prod`). **Vault keys are named after what they become** —
+the env-var names, verbatim:
+
+| Vault key | Needed when | Lands in |
+|---|---|---|
+| `DJANGO_SECRET_KEY` | always | env |
+| `OIDC_RP_CLIENT_ID` | unless `oidc.clientId` is set in the values (it is not secret) | env |
+| `OIDC_RP_CLIENT_SECRET` | always | env |
+| `DATABASE_URL` | unless `postgres.enabled` (dev/eval) | env |
+| `VALKEY_PASSWORD` | `valkey.enabled` and `vault.valkeyPassword` (default) — URL-safe characters only (it is embedded in `redis://` URLs); set `valkey.auth.usersExistingSecret: <release>-valkey-credentials` | `<release>-valkey-credentials` |
+| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | unless `valkey.enabled` — never copied with the bundled Valkey on, even through `vault.extraEnvKeys` | env |
+| `PUB_REPO_SSH_KEY` | `pubRepo.auth: ssh` (default) — the whole private key, line breaks kept | key files, `pub-repo-ssh-key` |
+| `PUB_REPO_TOKEN` | `pubRepo.auth: token` | env |
+| `GITHUB_APP_PRIVATE_KEY` | `ghsa.enabled` — the App's PEM key | key files, `github-app-private-key` |
+| `GITHUB_APP_WEBHOOK_SECRET` | `ghsa.enabled` | env |
+| `ECLIPSE_API_CLIENT_ID`, `ECLIPSE_API_CLIENT_SECRET` | `rosterSync.enabled` | env |
+| `SIMILARITY_LLM_API_KEY` | `similarity.enabled` (blank is fine for keyless local servers) | env |
+| `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` | the SMTP relay needs authentication | env |
+| `SENTRY_DSN`, `ALTCHA_HMAC_KEY`, `PMI_API_TOKEN` | optional | env |
+| any name listed in `vault.extraEnvKeys` | another setting of `docs/operations/configuration.md` | env |
+
+*env* is the env Secret `<fullname>-env` (`envFrom` on every container);
+*key files* the Secret `<fullname>-keys`, mounted read-only at
+`/etc/advisoryhub/keys`.
+
+- An absent optional env key stays unset; a key that is in the Vault entry
+  but not in this table (or `vault.extraEnvKeys`) is **not** copied. The key
+  files are not optional: with `pubRepo.auth: ssh` or `ghsa.enabled`, store
+  their Vault key — the chart cannot check that it exists.
+- **Vault side** (provisioned by the platform): a Kubernetes-auth role
+  `vault.role` on `vault.authPath`, bound to the ServiceAccount
+  `vault.serviceAccountName` (default `secrets-manager-sa`) of the release
+  namespace, with a policy that can read the entry — for KV v2 the `data/`
+  path: `path "csi/data/advisoryhub/prod" { capabilities = ["read"] }`.
+- **Not in Vault**: the credentials of the dev/eval bundled PostgreSQL — its
+  application role — are generated by the subchart.
+- Mutually exclusive with `secrets.existingSecret` / `secrets.create` and
+  their `files.*` twins (refused at render).
+- **Moving an existing release to Vault**: VSO only writes Secrets it
+  created, and refuses one of the same name that Helm does not manage — the
+  `<fullname>-env` Secret of `secrets.create` (a hook while `migrate.enabled`,
+  so Helm leaves it behind), or a Secret you created yourself, used as
+  `existingSecret` / `files.existingSecret` and named `<fullname>-env` /
+  `<fullname>-keys`. `kubectl describe vaultstaticsecret` reports it, and the
+  release keeps running on the old Secret. Back such a Secret up, then either
+  delete it just before the upgrade — the upgrade then creates the migrate
+  Job with the release, and it and the new pods wait for the Secret VSO
+  creates — or set `vault.adoptExistingSecrets: true` so that VSO overwrites
+  it; it then belongs to its `VaultStaticSecret` and is deleted with it. With
+  `adoptExistingSecrets` the migrations of that upgrade run as a hook, on the
+  old Secret's `DATABASE_URL`, and the pods may start before VSO has
+  overwritten it: once `kubectl get vaultstaticsecret` shows it synced, run
+  `kubectl rollout restart` on the web, worker and beat Deployments, and
+  `helm upgrade` again if Vault holds another `DATABASE_URL`. Nothing to do
+  for the `<fullname>-keys` Secret of `secrets.files.create`: a plain release
+  resource, deleted by Helm in that upgrade, after which VSO writes its own
+  (VSO also re-creates a Secret it owns as soon as it is deleted). An
+  `existingSecret` of another name is left alone: delete it once the release
+  runs on Vault.
+- **Changing the Vault source** (`vault.vaultConnectionRef`,
+  `vault.secretMount`, `vault.secretPath`) or the keys copied
+  (`vault.extraEnvKeys`): the upgrade's migrations run as a hook, before VSO
+  has synced the new source — on the `DATABASE_URL` of the old one. If the new
+  source holds another `DATABASE_URL`, wait for the sync
+  (`kubectl get vaultstaticsecret`), then run `helm upgrade` again: its hook
+  migrates the new database, and the pods wait for it
+  (`wait-for-migrations`). VSO restarts the pods when the synced values
+  change (`vault.rolloutRestart`).
+- **Rolling back from Vault to `secrets.create`**: the rollback deletes the
+  `VaultStaticSecret`, and Kubernetes then deletes the env Secret it had
+  adopted. The chart re-creates it from the revision's `secrets.values` as a
+  `post-rollback` hook, which Helm runs last: pods started in between wait
+  for it (`CreateContainerConfigError`). Do not make that rollback wait for
+  the pods (`helm rollback --wait`, or the automatic rollback of
+  `helm upgrade --rollback-on-failure` / `--atomic`): Helm would wait for
+  pods that need the Secret it has not re-created yet, time out, and skip
+  the hook — run a plain `helm rollback` again then. Only a revision
+  installed with this hook restores it.
+- **The Valkey password is never adopted**: Valkey reads it at start only,
+  so VSO never overwrites a `<release>-valkey-credentials` Secret it did not
+  create (`kubectl describe vaultstaticsecret` reports it, and Valkey and the
+  pods keep that Secret's password). To move it to Vault, point Valkey at a
+  Secret of another name first (`valkey.auth.usersExistingSecret`, with
+  `vault.valkeyPassword: false`), delete the old one, then upgrade — the
+  change of Secret name restarts Valkey on the password VSO syncs.
+- Every destination sets `excludeRaw`: VSO otherwise adds a `_raw` key with
+  the whole Vault entry, which `envFrom` would expose as an env var.
+- `vault.rolloutRestart` (default on) makes VSO restart the consuming
+  workloads when a secret changes in Vault — rotation without a manual
+  `rollout restart`.
+- VSO creates the env Secret only after Helm applied the release, so the
+  migrate Job is created with the release, not as a hook, on install and on
+  the upgrade that moves a release to Vault while no Secret of that name
+  exists. It and the web, worker and beat pods wait for the Secret
+  (`kubectl get pods` shows `CreateContainerConfigError`, "secret … not
+  found"), then the pods wait for the migrations. Other upgrades run the
+  migrations as a pre-upgrade hook.
+- Requires the VSO CRDs (`secrets.hashicorp.com`) in the cluster.
+
 ## The two-Secret contract
+
+Without Vault, you provide the two Secrets yourself.
 
 **1. Env Secret** (`secrets.existingSecret`) — applied with `envFrom` to every
 container. Keys are plain env-var names from
@@ -221,8 +335,8 @@ What the values alone don't tell:
   on for that federation rather than set `oidc.trustEmail`, which trusts every
   account the realm serves. The chart refuses both values `true`: the app
   would not boot.
-- **Client secret.** `OIDC_RP_CLIENT_SECRET` comes from the env Secret —
-  or from a Secret the provider side manages, through `extraEnv`
+- **Client secret.** `OIDC_RP_CLIENT_SECRET` comes from the env Secret or
+  Vault — or from a Secret the provider side manages, through `extraEnv`
   (`valueFrom.secretKeyRef`; container `env` wins over `envFrom`).
 
 ## Design decisions you should not fight
@@ -244,8 +358,9 @@ What the values alone don't tell:
   worker corrupts the worker's single-process exporter.
 - **Migrations are a `pre-install,pre-upgrade` hook Job** (not an
   initContainer running them): exactly one run per release operation. When
-  the release itself creates the database (`postgres.enabled`), it does not
-  exist at pre-install: the install (and an upgrade that enables it)
+  the release itself creates the database (`postgres.enabled`) or the env
+  Secret (`vault.enabled`), neither exists at pre-install: the install (and
+  an upgrade that enables either — see [Secrets from Vault](#secrets-from-vault-vault))
   then creates the Job as a plain release resource, not a post-install
   hook — `helm install --wait` only runs those once the pods are ready,
   which would deadlock. The Deployments then roll alongside the Job: if it
@@ -353,19 +468,21 @@ every source.
 (config/secret checksums on pod templates force a roll when chart-managed
 config changes). `helm rollback` rolls pods back but **never un-runs
 migrations** — that's the other half of the backward-compatibility contract.
+With `secrets.create` (dev/eval), a rollback also re-creates the env Secret
+from the target revision's `secrets.values` (a `post-rollback` hook).
 
 **Install and upgrade with the helm CLI** (or a controller that runs Helm's
 own install/upgrade): the migrate Job, the render-time guards and the
 generated passwords rely on Helm hooks and `lookup`. Applying the output of
 `helm template` is not supported: every render then looks like an install,
-so with `postgres.enabled` the migrate Job stays a plain
+so with `postgres.enabled` or `vault.enabled` the migrate Job stays a plain
 Job, and Kubernetes refuses to change its pod template (immutable) on the
 next image bump.
 
-**One migrate Job at a time.** With `postgres.enabled`, the migrate Job of
-an install is a plain Job that keeps running after a `helm install` or
-`helm upgrade` that timed out. Running the command again while it still has
-an active pod is refused at render ("migrate Job … of this release is still
+**One migrate Job at a time.** With `postgres.enabled` or `vault.enabled`,
+the migrate Job of an install is a plain Job that keeps running after a
+`helm install` or `helm upgrade` that timed out. Running the command again
+while it still has an active pod is refused at render ("migrate Job … of this release is still
 running"): a second Job would apply the same migrations concurrently. Wait
 for it (`kubectl wait --for=condition=complete job/<name>`), or delete it
 when it cannot finish (a database that never became ready), then run the
@@ -437,7 +554,7 @@ subchart bumps (review-only).
 | django.trustedProxyCount | int | `1` | Proxy depth in front of the app, for per-IP rate limits and audit IPs (`TRUSTED_PROXY_COUNT`). |
 | django.repoUrl | string | the app's, `https://github.com/eclipse-csi/advisoryhub` | AdvisoryHub's own GitHub repository (`ADVISORYHUB_REPO_URL`) — the footer's "Report an issue" and "Report a vulnerability in AdvisoryHub" links derive from it. Unset keeps the app's default; `""` removes both links. |
 | django.discussionsUrl | string | the app's, `https://github.com/orgs/eclipse-csi/discussions` | Target of the footer's "Ask a question" link (`ADVISORYHUB_DISCUSSIONS_URL`). Unset keeps the app's default; `""` removes the link. |
-| oidc.clientId | string | `""` | `OIDC_RP_CLIENT_ID` — here or in the env Secret, not both; the ConfigMap omits it when empty. The client secret is never a value: env Secret or an `extraEnv` `secretKeyRef` (see [OIDC provider](#oidc-provider-oidc)). |
+| oidc.clientId | string | `""` | `OIDC_RP_CLIENT_ID` — here or in the env Secret, not both; the ConfigMap omits it when empty. The client secret is never a value: env Secret, Vault or an `extraEnv` `secretKeyRef` (see [OIDC provider](#oidc-provider-oidc)). |
 | oidc.authorizationEndpoint | string | `""` | `OIDC_OP_AUTHORIZATION_ENDPOINT` — opened by the browser: a public URL. |
 | oidc.tokenEndpoint | string | `""` | `OIDC_OP_TOKEN_ENDPOINT` — called by the pods: may be an in-cluster URL. |
 | oidc.userEndpoint | string | `""` | `OIDC_OP_USER_ENDPOINT` (userinfo) — called by the pods: may be an in-cluster URL. |
@@ -509,7 +626,7 @@ subchart bumps (review-only).
 | reaper.ghsaCvePush.queuedAfterSeconds | int | `7200` | `GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS` — above the 3600 s broker visibility timeout. |
 | reaper.similarityCheck.runningAfterSeconds | int | `3600` | `SIMILARITY_CHECK_STALE_RUNNING_AFTER_SECONDS` (INV-SIM-5) — above a check's worst case, which follows `similarity.timeout`: two LLM calls, each of up to two requests of three attempts (10 s connect + the read timeout), plus backoff, i.e. `12 × (10 + similarity.timeout) + 15` s (1575 s by default), and twice that with `similarity.provider: openai`, whose adapter may send each request again without `response_format` (3150 s). Refused at render otherwise. |
 | reaper.similarityCheck.queuedAfterSeconds | int | `7200` | `SIMILARITY_CHECK_STALE_QUEUED_AFTER_SECONDS` — above the 3600 s broker visibility timeout. |
-| secrets.existingSecret | string | `""` | PRODUCTION PATH: existing Secret applied with `envFrom` to every pod. Keys: see [The two-Secret contract](#the-two-secret-contract). |
+| secrets.existingSecret | string | `""` | PRODUCTION PATH (alternative: `vault.enabled`): existing Secret applied with `envFrom` to every pod. Keys: see [The two-Secret contract](#the-two-secret-contract). |
 | secrets.create | bool | `false` | Dev/eval only: render `secrets.values` into a chart-managed Secret — secret material in values files ends up in the release history. |
 | secrets.values | object | `{}` | Env-var → value map for `secrets.create`, e.g. `{DJANGO_SECRET_KEY: "…"}`. |
 | secrets.files.existingSecret | string | `""` | Existing Secret with keys `pub-repo-ssh-key` and/or `github-app-private-key`. |
@@ -522,7 +639,7 @@ subchart bumps (review-only).
 | extraEnvFrom | list | `[]` | Extra `envFrom` sources for every container, e.g. `[{secretRef: {name: another-secret}}]`. |
 | valkey.enabled | bool | `false` | Deploy the bundled Valkey ([official `valkey` chart](https://github.com/valkey-io/valkey-helm/tree/main/valkey), a single standalone instance) and wire the broker, results and cache URLs into web, worker and beat. `false` (the default): the three URLs come from the env Secret (external Valkey/Redis with `noeviction`). Refused while the env Secret still holds those URLs: remove them to switch a release to the bundled Valkey. The chart refuses replication, Sentinel, HAProxy and TLS (the app speaks plain `redis://` to one endpoint — use an external Valkey for those). |
 | valkey.auth.enabled | bool | `true` | Required by this chart (refused when `false`). |
-| valkey.auth.usersExistingSecret | string | `"{{ .Release.Name }}-valkey-password"` | Secret holding the `default` user's password (key `valkey.auth.aclUsers.default.passwordKey`) — required by this chart. The default, `<release>-valkey-password`, is generated by this chart: random 32-char alphanumeric, kept across upgrades through `lookup` (helm CLI). Or point it at your own Secret (URL-safe characters only — the password is embedded in `redis://` URLs). Templated by this chart (the app's `secretKeyRef`) and by the subchart (Valkey), each in its own context: use only `.Release.*`. |
+| valkey.auth.usersExistingSecret | string | `"{{ .Release.Name }}-valkey-password"` | Secret holding the `default` user's password (key `valkey.auth.aclUsers.default.passwordKey`) — required by this chart. The default, `<release>-valkey-password`, is generated by this chart: random 32-char alphanumeric, kept across upgrades through `lookup` (helm CLI). Or point it at your own Secret (URL-safe characters only — the password is embedded in `redis://` URLs), or with `vault.valkeyPassword` at `<release>-valkey-credentials` (the chart tells you). Templated by this chart (the app's `secretKeyRef`) and by the subchart (Valkey), each in its own context: use only `.Release.*`. |
 | valkey.auth.aclUsers.default.permissions | string | `"~* &* +@all"` | The app connects as `default` (broker, results and cache): every command, key and channel. `nopass` is refused here and in `valkey.auth.aclConfig` (AUTH off in effect). |
 | valkey.auth.aclUsers.default.passwordKey | string | `"password"` | Key of the password in `valkey.auth.usersExistingSecret`. |
 | valkey.extraConfig | string | `"maxmemory 256mb\nmaxmemory-policy noeviction\n"` | Lines appended to the generated `valkey.conf` — overriding this value replaces both lines: keep them. LOAD-BEARING (architecture.md §6.1): `maxmemory-policy noeviction` — an eviction would silently drop broker messages and rate-limit/maintenance keys, so the chart refuses any other policy here (Valkey's own default is `noeviction` too). `maxmemory` (required, not 0) stays below the memory limit, with headroom for the RDB fork: when full, Valkey rejects writes (visible errors) instead of being OOM-killed. |
@@ -538,6 +655,18 @@ subchart bumps (review-only).
 | postgres.persistence.size | string | `"8Gi"` | Volume size. |
 | postgres.resources | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | PostgreSQL resources. |
 | postgres.podSecurityContext | object | `{"seccompProfile":{"type":"RuntimeDefault"}}` | Merged into the subchart's (fsGroup/UID 999); dropped by the subchart itself on OpenShift, where it detects the `route.openshift.io` API (or with `postgres.targetPlatform: openshift`). |
+| vault.enabled | bool | `false` | Sync the secrets from Vault through the Vault Secrets Operator — see [Secrets from Vault](#secrets-from-vault-vault). Mutually exclusive with `secrets.existingSecret` / `secrets.create`. |
+| vault.authPath | string | `""` | Vault Kubernetes auth path, e.g. `auth/kubernetes-<instance>-<env>-<namespace>`. |
+| vault.role | string | `""` | Vault role, e.g. `<instance>-<env>_<namespace>_role`. |
+| vault.serviceAccountName | string | `"secrets-manager-sa"` | ServiceAccount (in the release namespace) the Vault role is bound to. |
+| vault.vaultConnectionRef | string | the operator's default connection | VaultConnection to use. |
+| vault.secretMount | string | `""` | KV v2 mount, e.g. `csi`. |
+| vault.secretPath | string | `""` | Path inside the mount, e.g. `advisoryhub/prod`. |
+| vault.operator.refreshAfter | string | `"30s"` | How often VSO re-reads Vault: seconds, minutes or hours, possibly fractional (`30s`, `0.5s`, `5m`) — VSO's own format, no `ms`. |
+| vault.rolloutRestart | bool | `true` | Restart the consuming workloads when VSO writes a changed Secret (rotation without `kubectl rollout restart`). |
+| vault.adoptExistingSecrets | bool | `false` | Let VSO take over an existing `<fullname>-env` or `<fullname>-keys` Secret that Helm does not manage (its `destination.overwrite`): the env Secret left by `secrets.create` (a hook), or one you created yourself and used as `existingSecret`. VSO refuses them otherwise, and the release keeps running on their old content. The adopted Secret is then owned by its VaultStaticSecret and deleted with it — back it up first. Never applies to `<release>-valkey-credentials`. See [Secrets from Vault](#secrets-from-vault-vault). |
+| vault.valkeyPassword | bool | `true` | Source the bundled Valkey's password from Vault (`VALKEY_PASSWORD`) instead of the chart's generated one — set `valkey.auth.usersExistingSecret: <release>-valkey-credentials` alongside. |
+| vault.extraEnvKeys | list | `[]` | Additional env-var names to copy from Vault into the env Secret (any setting of docs/operations/configuration.md). `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` and `CACHE_URL` are dropped while `valkey.enabled`. |
 | web.replicaCount | int | `2` | web (gunicorn) replicas. |
 | web.gunicornWorkers | int | `4` | gunicorn workers per pod (`WEB_CONCURRENCY`). |
 | web.resources | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"250m","memory":"512Mi"}}` | web resources. |
@@ -598,7 +727,7 @@ subchart bumps (review-only).
 | beat.extraEnv | list | `[]` | Extra env for beat only — wins over `extraEnv` and the chart's variables of the same name. |
 | beat.extraVolumes | list | `[]` | Extra volumes for beat. |
 | beat.extraVolumeMounts | list | `[]` | Extra volume mounts for beat. |
-| migrate.enabled | bool | `true` | Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) and it does not exist yet — on the install and on an upgrade that enables it: the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies. |
+| migrate.enabled | bool | `true` | Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) or the env Secret (`vault.enabled`) and they do not exist yet — on the install and on an upgrade that enables either: the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies. |
 | migrate.waitForMigrations | bool | `true` | Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once. Each check is bounded (30 to 120 s); the init container gives up after `migrate.activeDeadlineSeconds` + 5 min and the kubelet restarts it. |
 | migrate.backoffLimit | int | `1` | Job `backoffLimit`. |
 | migrate.activeDeadlineSeconds | int | `600` | Job `activeDeadlineSeconds`. |

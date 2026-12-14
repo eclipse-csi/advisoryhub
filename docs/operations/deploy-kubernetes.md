@@ -6,10 +6,11 @@ application processes — web (gunicorn), Celery worker, Celery beat — from th
 single published image, plus the migration hook, exposure, probes, and the
 optional observability wiring. **It can deploy Valkey** (Celery broker,
 results, cache — the official `valkey` chart, off by default, see
-§2.1); a bundled PostgreSQL exists for dev/eval only (§2.2).
+§2.1); a bundled PostgreSQL exists for dev/eval only (§2.3).
 In production PostgreSQL, the OIDC provider, SMTP and the publication Git
 repository are external prerequisites (see the
-[operations README §2](./README.md#2-prerequisites)).
+[operations README §2](./README.md#2-prerequisites)), and secrets can be
+synced from Vault by the Vault Secrets Operator (§2.2).
 
 The chart targets **OKD/OpenShift first** (`restricted-v2` SCC compatible,
 Route exposure) and runs unchanged on **vanilla Kubernetes** (Ingress
@@ -24,22 +25,26 @@ is the end-to-end walkthrough.
 You need, reachable **from inside the cluster**:
 
 - PostgreSQL (capture a `DATABASE_URL`) — unless you bundle one for
-  dev/eval (`postgres.enabled`, §2.2);
+  dev/eval (`postgres.enabled`, §2.3);
 - a Valkey/Redis with `--maxmemory-policy noeviction` (three logical DBs:
   broker `/0`, results `/1`, cache `/2`) — unless you bundle one
   (`valkey.enabled`, §2.1);
 - an OIDC confidential client (id + secret, and the four OP endpoints);
 - an SMTP relay;
 - the publication repo's SSH deploy key (or an HTTPS token);
-- a pull secret for `ghcr.io` if the image is private.
+- a pull secret for `ghcr.io` if the image is private;
+- to sync secrets from Vault (§2.2): the Vault Secrets Operator in the
+  cluster, and a Vault Kubernetes auth role bound to a ServiceAccount of the
+  namespace (`secrets-manager-sa` by default).
 
 ---
 
 ## 2. Create the Secrets
 
-The chart consumes two Secrets you manage (their names go into
-`secrets.existingSecret` and `secrets.files.existingSecret`). Nothing secret
-ever passes through Helm values on this path.
+The chart consumes two Secrets (their names go into
+`secrets.existingSecret` and `secrets.files.existingSecret`) — created by
+you as below, or synced from Vault (§2.2). Nothing secret ever passes
+through Helm values on either path.
 
 ```sh
 oc new-project advisoryhub   # OKD; `kubectl create namespace advisoryhub` elsewhere
@@ -120,7 +125,8 @@ The bundled Valkey's URLs take precedence over the env Secret's, so the
 chart refuses to render while the env Secret still holds `CELERY_BROKER_URL`,
 `CELERY_RESULT_BACKEND` or `CACHE_URL` with the bundled Valkey on: it
 checks `secrets.values` with `secrets.create`, and a `secrets.existingSecret`
-only where `lookup` works (helm CLI). To switch to the
+only where `lookup` works (helm CLI). With `vault.enabled`, the three keys
+are copied from Vault only when `valkey.enabled: false`. To switch to the
 bundled Valkey instead, drain the old broker, then remove the three URLs
 from the env Secret. Tasks still queued there are not moved, and the cache
 (maintenance flag included) starts empty.
@@ -131,13 +137,100 @@ chart refuses `valkey.metrics.enabled` without `networkPolicy.enabled`: the
 exporter's `/scrape?target=` endpoint authenticates to any target with the
 Valkey password, so only `monitoringPeers` may reach it.
 
-Valkey runs under its own ServiceAccount, without a token
-(`valkey.serviceAccount.create`).
+With Vault, the password can come from it instead (§2.2,
+`vault.valkeyPassword`): rotated there, the pods restart on it. Valkey runs
+under its own ServiceAccount, without a token (`valkey.serviceAccount.create`).
 
 The chart is installed and upgraded with the helm CLI: applying the output
 of `helm template` is not supported (chart README, *Upgrades & rollback*).
 
-### 2.2 PostgreSQL: external or bundled (dev/eval)
+### 2.2 Secrets from Vault (Vault Secrets Operator)
+
+Instead of `kubectl create secret`, let the
+[Vault Secrets Operator](https://developer.hashicorp.com/vault/docs/platform/k8s/vso)
+sync the secrets from the secrets manager — the pattern of the eclipse-csi
+otterdog chart. Store them in one KV v2 entry, **under the name of what they
+become**:
+
+```sh
+vault kv put csi/advisoryhub/prod \
+  DJANGO_SECRET_KEY="$(python3 -c 'import secrets;print(secrets.token_urlsafe(64))')" \
+  DATABASE_URL='postgres://advisoryhub:…@postgres.example.org:5432/advisoryhub?sslmode=verify-full' \
+  OIDC_RP_CLIENT_ID=advisoryhub \
+  OIDC_RP_CLIENT_SECRET='…' \
+  EMAIL_HOST_USER='…' EMAIL_HOST_PASSWORD='…' \
+  VALKEY_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_hex(32))')" \
+  PUB_REPO_SSH_KEY=@./advisoryhub-deploy-key
+  # OIDC_RP_CLIENT_ID may live in the values instead (oidc.clientId).
+  # VALKEY_PASSWORD: URL-safe characters only (embedded in redis:// URLs).
+  # Depending on the features: PUB_REPO_TOKEN, GITHUB_APP_WEBHOOK_SECRET,
+  # GITHUB_APP_PRIVATE_KEY=@./github-app.pem, ECLIPSE_API_CLIENT_ID/_SECRET,
+  # SIMILARITY_LLM_API_KEY; optional: SENTRY_DSN, ALTCHA_HMAC_KEY, PMI_API_TOKEN
+```
+
+Which key is needed for which setting — and where each one lands — is the
+table of the chart README's
+[Secrets from Vault](https://github.com/eclipse-csi/advisoryhub/blob/main/charts/advisoryhub/README.md#secrets-from-vault-vault)
+section. A key not in that list (or in `vault.extraEnvKeys`) is not copied;
+the credentials of the dev/eval bundled PostgreSQL are generated by the
+chart, not read from Vault.
+
+On the Vault side, the platform provides a Kubernetes-auth role (`vault.role`
+on `vault.authPath`) bound to the ServiceAccount `vault.serviceAccountName`
+(default `secrets-manager-sa`) of the release namespace, with read access to
+the entry — for KV v2, the `data/` path:
+
+```hcl
+path "csi/data/advisoryhub/prod" {
+  capabilities = ["read"]
+}
+```
+
+```yaml
+vault:
+  enabled: true
+  authPath: auth/kubernetes-<instance>-<env>-<namespace>
+  role: <instance>-<env>_<namespace>_role
+  secretMount: csi
+  secretPath: advisoryhub/prod
+valkey:                    # with the bundled Valkey only
+  enabled: true
+  auth:
+    usersExistingSecret: advisoryhub-valkey-credentials   # <release>-valkey-credentials
+```
+
+The chart renders a `VaultAuth` and three `VaultStaticSecret`s: the env
+Secret (an allowlist of the env-var names, copied verbatim — an absent
+optional key stays unset; more names via `vault.extraEnvKeys`), the
+key-files Secret (`PUB_REPO_SSH_KEY` → `pub-repo-ssh-key` with ssh
+publication, `GITHUB_APP_PRIVATE_KEY` → `github-app-private-key` with GHSA)
+and the Valkey password. Each one excludes VSO's `_raw` key (the whole Vault
+entry), and VSO restarts the consuming workloads when a value changes in
+Vault (`vault.rolloutRestart`). Leave `secrets.existingSecret` /
+`secrets.create` (and the `files.*` twins) unset — the chart refuses the
+mix. Check the sync with
+`kubectl get vaultstaticsecret -l app.kubernetes.io/instance=advisoryhub`.
+
+Moving an existing release to Vault: VSO refuses to overwrite a Secret it
+did not create and Helm does not manage — the `advisoryhub-env` Secret left
+by `secrets.create` (a hook), or an `advisoryhub-env` / `advisoryhub-keys`
+Secret you created as `existingSecret` — and the release keeps running on the
+old one. Back it up, then delete it just before the upgrade: the upgrade
+creates the migrate Job with the release, and it and the new pods wait for
+the Secret VSO creates. Or set `vault.adoptExistingSecrets: true` to let VSO
+take it over; the migrations of that upgrade then run on the old Secret, and
+the pods need a `kubectl rollout restart` once VSO has synced (chart README,
+*Secrets from Vault* — which also covers rolling back to `secrets.create`,
+and the Valkey password, never taken over).
+
+Changing the Vault source (`vault.secretMount`, `vault.secretPath`,
+`vault.vaultConnectionRef`): the upgrade's migrations run as a hook, before
+VSO has synced the new source. If the new source holds another
+`DATABASE_URL`, wait for the sync
+(`kubectl get vaultstaticsecret -l app.kubernetes.io/instance=advisoryhub`),
+then run `helm upgrade` again to migrate that database.
+
+### 2.3 PostgreSQL: external or bundled (dev/eval)
 
 Production keeps PostgreSQL external (`DATABASE_URL`; harden it per
 [running-in-production.md §7](./running-in-production.md#7-database-hardening-checklist)).
@@ -251,10 +344,13 @@ TLS-redirect at the edge is the ingress controller's job; the app's
    release back**; destructive schema changes need a two-release dance. The
    Job gets no Valkey URLs — at pre-install the bundled Valkey does not exist
    yet, and migrations need neither broker nor cache. When the release itself
-   creates the database (`postgres.enabled`), it does not exist at
-   pre-install: the install (and an upgrade that enables it)
+   creates the database (`postgres.enabled`) or the env Secret
+   (`vault.enabled`), neither exists at pre-install: the install (and an
+   upgrade that enables either — for Vault, while no env Secret exists yet)
    creates the Job **with the release** instead (a plain resource), and it
-   waits for PostgreSQL to accept connections. Web, worker and beat wait
+   waits for the Secret VSO creates (the app pods wait for it too —
+   `CreateContainerConfigError` meanwhile) and, when bundled, for PostgreSQL
+   to accept connections. Web, worker and beat wait
    for the schema in their `wait-for-migrations` initContainer
    (`manage.py migrate --check`, each check bounded, given up after
    `migrate.activeDeadlineSeconds` + 5 min for the kubelet to retry), so beat
@@ -288,7 +384,7 @@ The migration logs are in
 (`--tail`, as with a selector `kubectl logs` shows only the last 10 lines)
 while the Job exists: Helm deletes the hook Job (`advisoryhub-migrate`), with
 its logs, once it succeeds, and keeps a failed one until the next attempt;
-the Job created with the release (bundled PostgreSQL,
+the Job created with the release (bundled PostgreSQL or Vault,
 `advisoryhub-migrate-<revision>`) stays until the next upgrade. It keeps
 running after a `helm install` or `helm upgrade` that timed out: Helm refuses
 to run the command again while it still has an active pod, since a second

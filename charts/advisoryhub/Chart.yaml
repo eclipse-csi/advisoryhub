@@ -5,7 +5,8 @@ description: >-
   Eclipse Foundation projects. Deploys the web (gunicorn), Celery worker and
   Celery beat processes from a single image, plus an optional bundled Valkey
   (broker, results, cache) and, for dev/eval, PostgreSQL — production points
-  at an external PostgreSQL.
+  at an external PostgreSQL. Secrets can be synced
+  from Vault through the Vault Secrets Operator.
 type: application
 # Chart version — bump on any chart change.
 version: 0.1.0

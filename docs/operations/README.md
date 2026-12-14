@@ -64,7 +64,7 @@ The full architecture, pipelines, and rationale are in
   management commands.
 - **PostgreSQL** (the dev stack uses 19) — reachable via `DATABASE_URL`. The Helm
   chart can bundle one for dev/eval only (`postgres.enabled`, see
-  [deploy-kubernetes.md §2.2](./deploy-kubernetes.md#22-postgresql-external-or-bundled-deveval)).
+  [deploy-kubernetes.md §2.3](./deploy-kubernetes.md#23-postgresql-external-or-bundled-deveval)).
 - **Valkey or Redis**, run with `--maxmemory-policy noeviction` so an eviction can
   never silently drop a broker message or a rate-limit/maintenance key. The Helm
   chart can bundle one (configured that way, `valkey.enabled`) — see

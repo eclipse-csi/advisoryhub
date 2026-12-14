@@ -7,12 +7,16 @@
 # catalog when it is unreachable.
 # Also fails on a value rendered in scientific notation, checks that a
 # combination the app refuses at startup and a bundled-Valkey setting the app
-# cannot work with both fail the render (see below).
+# cannot work with both fail the render, and that with Vault the migrate Job of
+# an install is created with the release and no Secret gets the whole Vault
+# entry (see below).
 # Run by CI's helm job and `mise run helm-validate`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CHART=charts/advisoryhub
+# Printed when a render expected to be refused fails without the expected message.
+OTHER_REASON='ERROR: the render failed for another reason:'
 CRD_SCHEMAS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 LOCAL_SCHEMAS='dev/kubeconform-schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
@@ -86,7 +90,7 @@ for replicas in 0 2; do
     echo "ERROR: postgres.replicaCount=${replicas} rendered" >&2
     exit 1
   elif ! grep -qF 'postgres.replicaCount must be 1' <<<"$out"; then
-    echo "ERROR: the render failed for another reason:" >&2
+    echo "$OTHER_REASON" >&2
     echo "$out" >&2
     exit 1
   fi
@@ -101,7 +105,7 @@ if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/minimal-values.yaml" \
   echo "ERROR: oidc.trustEmail with oidc.requireEmailVerified rendered" >&2
   exit 1
 elif ! grep -q 'oidc.trustEmail and oidc.requireEmailVerified cannot both be true' <<<"$out"; then
-  echo "ERROR: the render failed for another reason:" >&2
+  echo "$OTHER_REASON" >&2
   echo "$out" >&2
   exit 1
 fi
@@ -119,7 +123,7 @@ reaper_refused() {
     echo "ERROR: ${name} rendered" >&2
     exit 1
   elif ! grep -qF "$expected" <<<"$out"; then
-    echo "ERROR: the render failed for another reason:" >&2
+    echo "$OTHER_REASON" >&2
     echo "$out" >&2
     exit 1
   fi
@@ -147,7 +151,7 @@ valkey_refused() {
     echo "ERROR: bundled Valkey with ${name} rendered" >&2
     exit 1
   elif ! grep -qF "$expected" <<<"$out"; then
-    echo "ERROR: the render failed for another reason:" >&2
+    echo "$OTHER_REASON" >&2
     echo "$out" >&2
     exit 1
   fi
@@ -181,3 +185,70 @@ valkey_refused "the subchart's NetworkPolicy" "valkey.networkPolicy.enabled is n
 valkey:
   networkPolicy:
     enabled: true'
+
+# vault.enabled: VSO creates the env Secret only after Helm applied the release,
+# so the migrate Job of an install must be a plain release resource — as a
+# pre-install hook it would wait for a Secret that Helm has not let VSO create.
+echo "=== vault: the migrate Job of an install is created with the release ==="
+rendered=$(helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml")
+job=$(helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml" --show-only templates/job-migrate.yaml)
+if grep -q 'helm.sh/hook' <<<"$job" || ! grep -qx '  name: advisoryhub-migrate-1' <<<"$job"; then
+  echo "ERROR: with vault.enabled, the install's migrate Job is a hook or is not named advisoryhub-migrate-1" >&2
+  exit 1
+fi
+echo "advisoryhub-migrate-1, no hook"
+
+# Without excludeRaw, VSO adds a `_raw` key holding the whole Vault entry, which
+# envFrom would expose as an env var: every VaultStaticSecret must set it.
+echo "=== vault: every VaultStaticSecret excludes the raw Vault entry ==="
+read -r vss raw <<<"$(awk '
+  /^kind: VaultStaticSecret$/ { vss++ }
+  /^      excludeRaw: true$/ { raw++ }
+  END { print vss + 0, raw + 0 }' <<<"$rendered")"
+if [[ "$vss" -ne 3 ]] || [[ "$raw" -ne "$vss" ]]; then
+  echo "ERROR: expected 3 VaultStaticSecrets, each with excludeRaw (found $vss, $raw with excludeRaw)" >&2
+  exit 1
+fi
+echo "$vss VaultStaticSecrets, all with excludeRaw"
+
+# vault.operator.refreshAfter goes to VSO unchanged: the schema must accept
+# what VSO's CRD accepts (seconds, minutes, hours, possibly fractional).
+echo "=== vault: refreshAfter follows VSO's format ==="
+for value in 0.5s 5m 1h; do
+  helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml" --set "vault.operator.refreshAfter=${value}" >/dev/null
+done
+if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml" --set vault.operator.refreshAfter=500ms 2>&1); then
+  echo "ERROR: refreshAfter=500ms rendered (VSO refuses it)" >&2
+  exit 1
+elif ! grep -qF 'refreshAfter' <<<"$out"; then
+  echo "$OTHER_REASON" >&2
+  echo "$out" >&2
+  exit 1
+fi
+echo "0.5s, 5m and 1h accepted, 500ms refused"
+
+# vault.adoptExistingSecrets lets VSO take over the env and key-files Secrets,
+# never the Valkey password: Valkey would keep the one it started with.
+echo "=== vault: the Valkey password Secret is never taken over ==="
+overwrites=$(helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml" --set vault.adoptExistingSecrets=true |
+  awk '
+    /^---/ { kind = ""; name = ""; next }
+    /^kind: / { kind = $2 }
+    /^  name: / && name == "" { name = $2 }
+    /^    overwrite: true$/ && kind == "VaultStaticSecret" { printf "%s ", name }')
+if [[ "$overwrites" != "advisoryhub-env advisoryhub-keys " ]]; then
+  echo "ERROR: destination.overwrite is set on: ${overwrites:-none} (expected advisoryhub-env advisoryhub-keys)" >&2
+  exit 1
+fi
+echo "overwrite on: ${overwrites}"
+
+# A rollback from a revision on Vault deletes the VaultStaticSecret, and with
+# it the env Secret it had adopted: the env Secret of secrets.create must come
+# back as a post-rollback hook.
+echo "=== secrets.create: the env Secret is re-created after a rollback ==="
+if ! helm template advisoryhub "$CHART" -f "$CHART/ci/install-values.yaml" --show-only templates/secret-env.yaml |
+  grep -qE '"helm.sh/hook": .*post-rollback'; then
+  echo "ERROR: templates/secret-env.yaml is not a post-rollback hook" >&2
+  exit 1
+fi
+echo "post-rollback hook present"

@@ -280,7 +280,9 @@ Application-layer column encryption is **deliberately not used**. It would
 defeat credential theft only if the key lived in a different trust domain than
 the credential (a KMS/HSM); in this deployment the DB password and any
 encryption key are injected into the same pod from the same secret store
-(`config/settings/base.py`, `charts/advisoryhub/templates/secret-env.yaml`),
+(`config/settings/base.py`, `charts/advisoryhub/templates/secret-env.yaml` or,
+synced from Vault by the Vault Secrets Operator,
+`charts/advisoryhub/templates/vault-static-secrets.yaml`),
 so both leak by the same path, and a compromised app process holds the key
 regardless. It would also break load-bearing functionality: advisory search
 (`summary`/`details`/`aliases` `__icontains` in `advisories/views.py` and

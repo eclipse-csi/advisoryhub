@@ -466,6 +466,33 @@
       "properties": {
         "enabled": { "type": "boolean" }
       }
+    },
+    "vault": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "authPath": { "type": "string" },
+        "role": { "type": "string" },
+        "serviceAccountName": { "type": "string", "minLength": 1 },
+        "vaultConnectionRef": { "type": "string" },
+        "secretMount": { "type": "string" },
+        "secretPath": { "type": "string" },
+        "operator": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "refreshAfter": { "$comment": "The pattern of VSO's VaultStaticSecret CRD: seconds, minutes or hours, possibly fractional.", "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(s|m|h)$" }
+          }
+        },
+        "rolloutRestart": { "type": "boolean" },
+        "adoptExistingSecrets": { "type": "boolean" },
+        "valkeyPassword": { "type": "boolean" },
+        "extraEnvKeys": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" }
+        }
+      }
     }
   },
   "$defs": {

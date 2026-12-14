@@ -224,7 +224,7 @@ echo "migrate Job: $migrate_job, pre-upgrade hook"
 helm test "$release" -n "$ns" --timeout 5m
 
 step "fresh install with pre-install hook migrations (external PostgreSQL)"
-# The production path: no bundled PostgreSQL, so the migrate Job
+# The production path: no bundled PostgreSQL (nor Vault), so the migrate Job
 # is a pre-install hook, run before any release resource exists — it must
 # not depend on one (its ServiceAccount is a hook of its own). The database:
 # a bare PostgreSQL from the bundled one's image, already on the node. The

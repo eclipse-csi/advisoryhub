@@ -3,8 +3,8 @@ name: advisoryhub
 description: >-
   AdvisoryHub — security advisory authoring, review and publication for
   Eclipse Foundation projects. Deploys the web (gunicorn), Celery worker and
-  Celery beat processes from a single image; PostgreSQL and Valkey are
-  external prerequisites.
+  Celery beat processes from a single image, plus an optional bundled Valkey
+  (broker, results, cache); PostgreSQL is an external prerequisite.
 type: application
 # Chart version — bump on any chart change.
 version: 0.1.0
@@ -24,3 +24,16 @@ keywords:
   - django
 annotations:
   artifacthub.io/license: EPL-2.0
+# Subcharts are vendored into charts/ by `helm dependency build` (Chart.lock
+# pins the resolved versions); `mise run helm-deps` wraps it. Renovate bumps
+# the pins (.github/renovate.json, helmv3 manager).
+dependencies:
+  # Celery broker (/0), result backend (/1) and cache (/2) — the official
+  # chart of the Valkey project (github.com/valkey-io/valkey-helm). The
+  # workloads get their redis:// URLs from it (advisoryhub.valkeyEnv) when it
+  # is enabled (valkey.enabled, off by default: the env Secret then points at
+  # an external Valkey/Redis).
+  - name: valkey
+    version: 1.1.0
+    repository: https://valkey.io/valkey-helm/
+    condition: valkey.enabled

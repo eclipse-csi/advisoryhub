@@ -14,9 +14,10 @@ its position); a reference it makes to its own name, which Kubernetes
 resolved against the earlier entry, becomes the replaced value. Kubernetes
 expands $(VAR) only against variables defined BEFORE the entry, so an entry
 is then moved after every entry of the list it references: an override of
-DATABASE_URL using $(DB_HOST) from extraEnv lands after DB_HOST. Otherwise
-the order is kept (stable); a reference cycle keeps the remaining entries in
-their order. Pass the YAML text of the list.
+DATABASE_URL using $(DB_HOST) from extraEnv lands after DB_HOST, and a chart
+URL using $(VALKEY_PASSWORD) stays after an overridden VALKEY_PASSWORD.
+Otherwise the order is kept (stable); a reference cycle keeps the remaining
+entries in their order. Pass the YAML text of the list.
 */}}
 {{- define "advisoryhub.dedupeEnv" -}}
 {{- $order := list -}}
@@ -125,6 +126,7 @@ the closing parenthesis ("." and "-" are valid in a variable name). */ -}}
   valueFrom:
     fieldRef:
       fieldPath: status.podIP
+{{ include "advisoryhub.valkeyEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
@@ -141,6 +143,7 @@ the closing parenthesis ("." and "-" are valid in a variable name). */ -}}
 # Worker only (web uses PROMETHEUS_MULTIPROC_DIR instead).
 - name: PROMETHEUS_WORKER_METRICS_PORT
   value: {{ ternary (.Values.metrics.workerPort | toString) "0" .Values.metrics.enabled | quote }}
+{{ include "advisoryhub.valkeyEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
@@ -152,6 +155,7 @@ the closing parenthesis ("." and "-" are valid in a variable name). */ -}}
 {{- define "advisoryhub.beat.env" -}}
 - name: HOME
   value: /tmp
+{{ include "advisoryhub.valkeyEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
@@ -162,7 +166,9 @@ the closing parenthesis ("." and "-" are valid in a variable name). */ -}}
 
 {{/*
 Hooks don't see the release ConfigMap at pre-install (it doesn't exist yet),
-so the migrate Job inlines the same env map.
+so the migrate Job inlines the same env map. No advisoryhub.valkeyEnv:
+migrations need neither broker nor cache, and the bundled Valkey's Secret
+doesn't exist at pre-install.
 */}}
 {{- define "advisoryhub.migrate.env" -}}
 - name: HOME

@@ -64,7 +64,9 @@ The full architecture, pipelines, and rationale are in
   management commands.
 - **PostgreSQL** (the dev stack uses 19) — reachable via `DATABASE_URL`.
 - **Valkey or Redis**, run with `--maxmemory-policy noeviction` so an eviction can
-  never silently drop a broker message or a rate-limit/maintenance key.
+  never silently drop a broker message or a rate-limit/maintenance key. The Helm
+  chart can bundle one (configured that way, `valkey.enabled`) — see
+  [deploy-kubernetes.md §2.1](./deploy-kubernetes.md#21-valkey-bundled-or-external).
 - **An OIDC identity provider** (Kanidm, Keycloak, Okta, Entra, …) where you can
   register a confidential client and model the admin and per-project security-team
   **groups**.

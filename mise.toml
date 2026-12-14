@@ -126,8 +126,24 @@ description = "Security-audit the GitHub Actions workflows (mirrors CI's workflo
 run = "uv run zizmor --offline .github/workflows"
 
 # ---- Helm chart (charts/advisoryhub) ---------------------------------------
+[tasks.helm-deps]
+description = "Vendor the chart's subcharts (bundled Valkey) into charts/advisoryhub/charts/ from Chart.lock, registering the HTTP repositories first (dev/helm_repos.sh) — skipped when already present at the locked version"
+# lint/template fail outright without them. Skipping when present keeps the
+# offline `helm-validate -- -i` usable after a first fetch; `helm dependency
+# build` itself fails when Chart.lock is out of sync with Chart.yaml (refresh
+# it with `helm dependency update charts/advisoryhub`).
+run = '''
+if helm dependency list charts/advisoryhub | awk -F'\t' 'NR > 1 && NF > 1 && $4 !~ /^ok/ { m = 1 } END { exit !m }'; then
+  bash dev/helm_repos.sh charts/advisoryhub
+  helm dependency build charts/advisoryhub
+else
+  echo "chart dependencies already vendored in charts/advisoryhub/charts/"
+fi
+'''
+
 [tasks.helm-lint]
 description = "helm lint the chart against the default + every ci/ values fixture"
+depends = ["helm-deps"]
 run = [
   "helm lint charts/advisoryhub",
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/minimal-values.yaml",
@@ -137,10 +153,12 @@ run = [
 
 [tasks.helm-template]
 description = "Render the chart (okd fixture) to stdout. Args pass through: `mise run helm-template -- -f my-values.yaml`"
+depends = ["helm-deps"]
 run = "helm template advisoryhub charts/advisoryhub -f charts/advisoryhub/ci/okd-values.yaml"
 
 [tasks.helm-validate]
 description = "helm template | kubeconform for every ci/ fixture (CRD schemas from the datreeio catalog; `mise run helm-validate -- -i` skips them offline)"
+depends = ["helm-deps"]
 # Wrapped in a script: kubeconform's '{{.Group}}' schema-location placeholders
 # would otherwise be eaten by mise's own template engine.
 run = "bash dev/validate_chart.sh"

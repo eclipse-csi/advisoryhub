@@ -57,7 +57,7 @@ What `prod.py` changes is detailed in
 | Variable | Default | Notes |
 |---|---|---|
 | `DATABASE_URL` | `postgres://advisoryhub:advisoryhub@localhost:5432/advisoryhub` | **Secret. Required.** Must be PostgreSQL — append-only triggers and JSONB are Postgres-specific. |
-| `CACHE_URL` | *(empty → in-process LocMem)* | **Required in prod.** Point at the shared Valkey, e.g. `redis://valkey:6379/2`. Backs rate-limiting and the maintenance-mode flag; LocMem is per-process and won't coordinate across replicas. |
+| `CACHE_URL` | *(empty → in-process LocMem)* | **Required in prod.** Point at the shared Valkey, e.g. `redis://valkey:6379/2`. Backs rate-limiting and the maintenance-mode flag; LocMem is per-process and won't coordinate across replicas. The Helm chart sets it itself (with the two Celery URLs) when its bundled Valkey is enabled (`valkey.enabled`). |
 
 > **Require TLS to Postgres.** Append `?sslmode=verify-full` (with a pinned
 > server CA via `sslrootcert`) to `DATABASE_URL` so the app rejects an
@@ -99,8 +99,8 @@ end-to-end setup. All endpoints come from your provider's discovery document.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `CELERY_BROKER_URL` | `redis://localhost:6379/0` | **Secret (if AUTH). Required.** In prod prefer `rediss://:<pw>@host:6379/0`. |
-| `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | Results are ignored (`CELERY_TASK_IGNORE_RESULT=True`), so this DB stays empty. |
+| `CELERY_BROKER_URL` | `redis://localhost:6379/0` | **Secret (if AUTH). Required.** In prod prefer `rediss://:<pw>@host:6379/0`. Set by the Helm chart when its bundled Valkey is enabled. |
+| `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | Results are ignored (`CELERY_TASK_IGNORE_RESULT=True`), so this DB stays empty. Set by the Helm chart when its bundled Valkey is enabled. |
 | `CELERY_TASK_ALWAYS_EAGER` | `False` | Run tasks inline — test-only; never `True` in prod. |
 
 ## 7. Email

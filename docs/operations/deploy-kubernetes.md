@@ -4,9 +4,11 @@ The repository ships a production Helm chart at
 [`charts/advisoryhub/`](https://github.com/eclipse-csi/advisoryhub/tree/main/charts/advisoryhub). It deploys the three
 application processes — web (gunicorn), Celery worker, Celery beat — from the
 single published image, plus the migration hook, exposure, probes, and the
-optional observability wiring. **It deploys no backing services**: PostgreSQL,
-Valkey, the OIDC provider, SMTP and the publication Git repository are
-external prerequisites (see the
+optional observability wiring. **It can deploy Valkey** (Celery broker,
+results, cache — the official `valkey` chart, off by default, see
+§2.1).
+PostgreSQL, the OIDC provider, SMTP and the publication Git
+repository are external prerequisites (see the
 [operations README §2](./README.md#2-prerequisites)).
 
 The chart targets **OKD/OpenShift first** (`restricted-v2` SCC compatible,
@@ -22,8 +24,9 @@ is the end-to-end walkthrough.
 You need, reachable **from inside the cluster**:
 
 - PostgreSQL (capture a `DATABASE_URL`);
-- Valkey/Redis with `--maxmemory-policy noeviction` (three logical DBs:
-  broker `/0`, results `/1`, cache `/2`);
+- a Valkey/Redis with `--maxmemory-policy noeviction` (three logical DBs:
+  broker `/0`, results `/1`, cache `/2`) — unless you bundle one
+  (`valkey.enabled`, §2.1);
 - an OIDC confidential client (id + secret, and the four OP endpoints);
 - an SMTP relay;
 - the publication repo's SSH deploy key (or an HTTPS token);
@@ -51,7 +54,10 @@ kubectl -n advisoryhub create secret generic advisoryhub-env \
   --from-literal=OIDC_RP_CLIENT_SECRET='…' \
   --from-literal=EMAIL_HOST_USER='…' \
   --from-literal=EMAIL_HOST_PASSWORD='…'
-  # optional extras: PUB_REPO_TOKEN, GITHUB_APP_WEBHOOK_SECRET,
+  # The three Valkey URLs point at the external Valkey/Redis (the default).
+  # With the bundled one (valkey.enabled, §2.1) leave them out: the chart
+  # wires its own and refuses these.
+  # Optional extras: PUB_REPO_TOKEN, GITHUB_APP_WEBHOOK_SECRET,
   # ECLIPSE_API_CLIENT_ID/_SECRET, SENTRY_DSN, ALTCHA_HMAC_KEY,
   # PMI_API_TOKEN, SIMILARITY_LLM_API_KEY
 
@@ -77,6 +83,58 @@ toggled by the chart's `similarity.*` values block (`enabled` / `provider` /
 `model` / `baseUrl` — see
 [integrations.md §5](./integrations.md#5-similarity-llm-provider-optional)),
 while its `SIMILARITY_LLM_API_KEY` belongs in the env Secret, never in values.
+
+### 2.1 Valkey: bundled or external
+
+By default the broker, results and cache URLs come from the env Secret
+(an external Valkey/Redis). With `valkey.enabled: true` the chart deploys
+a single standalone Valkey from the
+[official `valkey` chart](https://github.com/valkey-io/valkey-helm/tree/main/valkey)
+of the Valkey project and wires
+`CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` / `CACHE_URL` into web, worker
+and beat itself — so they stay **out** of the env Secret (the chart's values
+override them anyway). The app connects as Valkey's `default` ACL user. Its
+password lives in the Secret named by `valkey.auth.usersExistingSecret`,
+which Valkey reads too: by default `<release>-valkey-password` (key
+`password`), which the chart generates and keeps across upgrades. The app
+containers read it through a `secretKeyRef`, so it never appears in the
+ConfigMap or the pod spec. To bring your own password, create a Secret
+(URL-safe characters only — it is embedded in `redis://` URLs) and set
+`valkey.auth.usersExistingSecret` and
+`valkey.auth.aclUsers.default.passwordKey`.
+
+The chart checks the values the app relies on and refuses to render
+otherwise: `maxmemory-policy noeviction` (Valkey's default) and a non-zero
+`maxmemory`, both in `valkey.extraConfig` — overriding it replaces both
+lines, keep them; any other policy would silently drop broker messages —
+AUTH on with no `nopass` ACL, a single standalone instance (no replication,
+Sentinel or HAProxy), no TLS. These checks catch a wrong value, not a
+deliberate bypass (a templated `extraConfig`, an `include`d file, `CONFIG
+SET` at runtime). The bundled instance speaks plain `redis://`
+inside the cluster; turn on `networkPolicy.enabled` so only the release's
+pods can reach it. For TLS (`rediss://`) or HA, keep `valkey.enabled: false`
+and put the three URLs of an external Valkey in the env Secret.
+
+The bundled Valkey's URLs take precedence over the env Secret's, so the
+chart refuses to render while the env Secret still holds `CELERY_BROKER_URL`,
+`CELERY_RESULT_BACKEND` or `CACHE_URL` with the bundled Valkey on: it
+checks `secrets.values` with `secrets.create`, and a `secrets.existingSecret`
+only where `lookup` works (helm CLI). To switch to the
+bundled Valkey instead, drain the old broker, then remove the three URLs
+from the env Secret. Tasks still queued there are not moved, and the cache
+(maintenance flag included) starts empty.
+
+Every other `valkey.*` value goes to the subchart (resources, persistence,
+`metrics.enabled` for its `redis_exporter`, …) — see the chart README. The
+chart refuses `valkey.metrics.enabled` without `networkPolicy.enabled`: the
+exporter's `/scrape?target=` endpoint authenticates to any target with the
+Valkey password, so only `monitoringPeers` may reach it.
+
+Valkey runs under its own ServiceAccount, without a token
+(`valkey.serviceAccount.create`).
+
+The chart is installed and upgraded with the helm CLI: applying the output
+of `helm template` is not supported (chart README, *Upgrades & rollback*).
 
 ---
 
@@ -114,6 +172,11 @@ pubRepo:
 ```
 
 ```sh
+# From a checkout, vendor the subcharts first — the published OCI chart
+# already contains them. `helm dependency build` needs the HTTP repository
+# (Valkey) registered: dev/helm_repos.sh adds it.
+bash dev/helm_repos.sh
+helm dependency build charts/advisoryhub
 helm install advisoryhub charts/advisoryhub -n advisoryhub -f values-okd.yaml
 ```
 
@@ -121,7 +184,10 @@ Notes for OKD:
 
 - Leave `podSecurityContext.runAsUser/runAsGroup/fsGroup` at their `null`
   defaults — the `restricted-v2` SCC assigns them; the image runs as any
-  non-root UID in group 0.
+  non-root UID in group 0. The bundled Valkey does not adapt by itself: set
+  its fixed UID/GID/fsGroup to `null` so the SCC assigns them
+  (`valkey.podSecurityContext.runAsUser`, `.runAsGroup`, `.fsGroup` and
+  `valkey.securityContext.runAsUser`, as in `ci/okd-values.yaml`).
 - The Route uses **edge TLS** with `insecureEdgeTerminationPolicy: Redirect`
   and the router's default certificate (set `route.tls.certificate`/`key` for
   a custom one). The chart sets `USE_X_FORWARDED_PROTO=True`,
@@ -170,10 +236,15 @@ TLS-redirect at the edge is the ingress controller's job; the app's
    hook ServiceAccount, `<fullname>-migrate` (same annotations, deleted once
    the Job succeeds), rather than the pods' one. Old pods keep serving
    while migrations run, so **migrations must stay backward-compatible one
-   release back**; destructive schema changes need a two-release dance.
+   release back**; destructive schema changes need a two-release dance. The
+   Job gets no Valkey URLs — at pre-install the bundled Valkey does not exist
+   yet, and migrations need neither broker nor cache.
 2. Deployments roll: web (RollingUpdate, `maxUnavailable: 0`), worker
    (RollingUpdate, 120 s warm shutdown for in-flight publications), beat
-   (singleton, Recreate).
+   (singleton, Recreate). The bundled Valkey Deployment comes up alongside
+   them on install; until it is ready, web stays out of rotation
+   (`/readyz` probes the broker) and the worker retries the broker
+   connection.
 3. `helm test advisoryhub -n advisoryhub` curls `/healthz` through the web
    Service (the web NetworkPolicy admits the test pod).
 
@@ -296,16 +367,19 @@ Prometheus pods either way.
 k8s-monitoring) that discovers pods by that label.
 
 `networkPolicy.enabled=true` adds ingress-only policies (router → web :8000,
-monitoring → metrics, beat fully closed). Egress stays open by default —
+monitoring → metrics, beat fully closed,
+bundled Valkey reachable only from the release's pods). Egress stays open by default —
 restrict it with `networkPolicy.egress` to the endpoints the deployment
-actually uses: PostgreSQL, Valkey, the OIDC provider,
+actually uses: an external PostgreSQL, an external Valkey, the OIDC provider,
 the SMTP relay, the publication Git remote, DNS, plus — when the optional
 features are enabled — the GitHub API (GHSA), the Eclipse API (roster sync),
-and the LLM provider (similarity; worker egress).
+and the LLM provider (similarity; worker egress). The rule to the bundled
+Valkey is appended automatically.
 
 ## 8. Chart development
 
 ```sh
+mise run helm-deps            # vendor subcharts from Chart.lock (the tasks below depend on it)
 mise run helm-lint            # helm lint, default + all ci/ fixtures
 mise run helm-template        # render the okd fixture
 mise run helm-validate        # render + kubeconform (Route schema vendored

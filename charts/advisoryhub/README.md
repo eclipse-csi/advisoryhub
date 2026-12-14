@@ -2,7 +2,8 @@
 
 Deploys AdvisoryHub — web (gunicorn), Celery worker, Celery beat — from the
 single image published at `ghcr.io/eclipse-csi/advisoryhub`, plus a migration
-hook Job, Route/Ingress exposure, probes, PDB/HPA, NetworkPolicies,
+hook Job, Route/Ingress exposure, probes, PDB/HPA, NetworkPolicies, an
+optional bundled Valkey (Celery broker, results, cache),
 and optional prometheus-operator / Grafana
 wiring for the cluster's own monitoring.
 
@@ -22,15 +23,89 @@ only, and the chart runs `config.settings.prod`, which forces `DEBUG` off.
 The stale-task reaper thresholds (`reaper.*`) have lower bounds, enforced at
 render: see their comment in `values.yaml`.
 
-## Prerequisites (the chart deploys NONE of these)
+## Prerequisites (in production the chart deploys NONE of these)
 
 - **PostgreSQL** — the only stateful store (`DATABASE_URL`).
 - **OIDC provider** (confidential client — [OIDC provider](#oidc-provider-oidc)).
 - **Valkey/Redis** (Celery broker and results, cache) with
   `--maxmemory-policy noeviction`: its broker (`/0`), results (`/1`) and
-  cache (`/2`) URLs in the env Secret.
+  cache (`/2`) URLs in the env Secret. `valkey.enabled: true` bundles one
+  instead (next section).
 - **SMTP relay** · **publication Git repository** (SSH deploy key or token).
 - Pull secret for ghcr.io if the image is private (`imagePullSecrets`).
+
+## Bundled Valkey (`valkey.*`)
+
+The chart depends on the [official `valkey`
+chart](https://github.com/valkey-io/valkey-helm/tree/main/valkey) of the
+Valkey project (`https://valkey.io/valkey-helm/`, pinned in `Chart.yaml` /
+`Chart.lock`), deployed as a single standalone instance. Every `valkey.*`
+value is passed to it; the chart only overrides what AdvisoryHub depends on:
+
+- **URLs are wired for you.** web, worker and beat get `CELERY_BROKER_URL`
+  (`/0`), `CELERY_RESULT_BACKEND` (`/1`) and `CACHE_URL` (`/2`) as container
+  `env` pointing at the subchart's Service, as its `default` ACL user. The
+  password stays in the Secret named by `valkey.auth.usersExistingSecret`,
+  which Valkey reads too: by default `<release>-valkey-password`, generated
+  by this chart (random 32-char alphanumeric, kept across upgrades through
+  `lookup` — the subchart generates none), or your own Secret (key
+  `valkey.auth.aclUsers.default.passwordKey`, URL-safe characters only). It is
+  read through a `secretKeyRef` and expanded by Kubernetes
+  (`$(VALKEY_PASSWORD)`), so it is never in the ConfigMap or the pod spec.
+  Container `env` beats `envFrom`, so these would win over the same keys in
+  the env Secret: the chart refuses to render while the env Secret still
+  holds `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` or `CACHE_URL`. It
+  checks `secrets.values` with `secrets.create`, and the key names of the
+  `secrets.existingSecret` Secret through `lookup` (helm CLI).
+  **Switching a release from an external Valkey/Redis to the bundled
+  one**: remove the three URLs from the env Secret first; tasks still queued
+  on the old broker are not moved, and the cache (maintenance flag included)
+  starts empty.
+- **The migrate hook Job gets no Valkey env**: migrations need neither
+  broker nor cache, and at pre-install the password Secret doesn't exist.
+- **Its own ServiceAccount, no token** (`valkey.serviceAccount.create`):
+  Valkey never talks to the Kubernetes API.
+- **`maxmemory-policy noeviction` and `maxmemory` are checked.** Both are
+  set in `valkey.extraConfig` (lines appended to the generated
+  `valkey.conf`); overriding that value replaces both lines, so keep them.
+  An eviction would silently drop broker messages: the chart fails to render
+  when `extraConfig` writes any other policy (`noeviction` is also Valkey's
+  default). It also fails without a `maxmemory` line, or with `maxmemory 0`:
+  `maxmemory 256mb` under a 512Mi limit makes a full Valkey reject writes
+  (visible errors) instead of being OOM-killed.
+- **Render-time refusals**: `valkey.auth.enabled: false`, an empty
+  `valkey.auth.usersExistingSecret`, a `nopass` ACL (in
+  `valkey.auth.aclUsers` or `valkey.auth.aclConfig`, AUTH off in effect),
+  replication, Sentinel, HAProxy and TLS.
+  The app speaks plain `redis://` with AUTH to one endpoint; for HA or
+  `rediss://`, disable the subchart and use an external (managed) Valkey.
+  Also refused: `valkey.metrics.enabled` without `networkPolicy.enabled`. The
+  exporter's `/scrape?target=` endpoint authenticates to any target with the
+  Valkey password, so a pod able to reach it could have the password sent to
+  a server it controls; the NetworkPolicy admits only `monitoringPeers`.
+  For the same reason `valkey.networkPolicy.enabled` is refused: the
+  subchart's own NetworkPolicy would add to this chart's and admit every
+  source to the exporter port.
+  These checks read the values as written: they catch a wrong setting, not a
+  deliberate one (a templated `extraConfig`, an `include`d file, `CONFIG SET`
+  at runtime) — what reaches Valkey through those stays the operator's call.
+- **`valkey.auth.usersExistingSecret` is templated twice**, by this chart
+  for the app's `secretKeyRef` and by the subchart for Valkey, each in its own
+  context: use only `.Release.*` (like the default), an `include` of either
+  chart's helpers names a different Secret on each side.
+- **Persistence** is on (1Gi) only to keep queued tasks across a pod
+  restart (RDB snapshots) — Valkey stays ephemeral, nothing in it needs a
+  backup.
+- **OpenShift**: the subchart runs Valkey with a fixed UID/GID/fsGroup
+  (1000), which `restricted-v2` refuses, and has no OpenShift detection: set
+  them to `null` so the SCC assigns them —
+  `valkey.podSecurityContext.runAsUser`, `.runAsGroup` and `.fsGroup`, and
+  `valkey.securityContext.runAsUser` (as `ci/okd-values.yaml` does).
+- **NetworkPolicy**: with `networkPolicy.enabled`, an ingress policy lets
+  only this release's AdvisoryHub pods (and the Valkey pods themselves)
+  reach Valkey, plus `monitoringPeers` on the exporter when
+  `valkey.metrics.enabled`; a non-empty `networkPolicy.egress` gets the
+  app→Valkey rule appended.
 
 ## The two-Secret contract
 
@@ -42,7 +117,7 @@ container. Keys are plain env-var names from
 |---|---|
 | `DJANGO_SECRET_KEY` | yes |
 | `DATABASE_URL` | yes |
-| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | yes |
+| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | yes, unless `valkey.enabled` — refused with the bundled Valkey on (see [Bundled Valkey](#bundled-valkey-valkey)) |
 | `OIDC_RP_CLIENT_ID`*, `OIDC_RP_CLIENT_SECRET` | yes — the secret may instead come through an `extraEnv` `secretKeyRef` ([OIDC provider](#oidc-provider-oidc)) |
 | `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` | if SMTP needs auth |
 | `PUB_REPO_TOKEN` | only with `pubRepo.auth: token` |
@@ -213,7 +288,8 @@ bundled rules and dashboards.
 **Logs**: `logging.grafanaCollect.enabled` labels the app pods (web, worker,
 beat, migrate) `logging.grafana.com/collect: "true"`, the label a Grafana log
 collector (Grafana Alloy, the k8s-monitoring chart) discovers pods by; the
-logs are JSON lines (`LOG_FORMAT=json`).
+logs are JSON lines (`LOG_FORMAT=json`). The bundled Valkey takes the same
+label through its own `podLabels` if its logs should be shipped too.
 
 **NetworkPolicy** (`networkPolicy.enabled`): web admits the ingress
 controller (`ingressControllerPeers`), the monitoring peers
@@ -229,9 +305,15 @@ every source.
 config changes). `helm rollback` rolls pods back but **never un-runs
 migrations** — that's the other half of the backward-compatibility contract.
 
+**Install and upgrade with the helm CLI** (or a controller that runs Helm's
+own install/upgrade): the migrate Job, the render-time guards and the
+generated passwords rely on Helm hooks and `lookup`. Applying the output of
+`helm template` is not supported.
+
 ## Chart development
 
 ```sh
+mise run helm-deps                              # vendor subcharts from Chart.lock (the tasks below depend on it)
 mise run helm-lint && mise run helm-validate   # lint + kubeconform, all ci/ fixtures
 mise run helm-template                          # render the okd fixture
 mise run helm-docs                              # regenerate this README (helm-docs)
@@ -244,6 +326,12 @@ when `README.md` differs from what helm-docs renders. Document every new value
 with a `# --` comment (`# @default --` when the default is computed,
 `(type)` when it is `null`).
 
+`charts/` (the vendored subchart archives) is gitignored; `Chart.lock` is the
+pin. After changing a dependency in `Chart.yaml`, refresh the lock with
+`helm dependency update charts/advisoryhub` — `helm dependency build` (CI,
+release) refuses a lock out of sync with `Chart.yaml`. Renovate proposes
+subchart bumps (review-only).
+
 ## Values
 
 | Key | Type | Default | Description |
@@ -252,7 +340,7 @@ with a `# --` comment (`# @default --` when the default is computed,
 | image.tag | string | the chart `appVersion` | Image tag. |
 | image.digest | string | `""` | Image digest (`sha256:…`). When set the pods pull `repository:tag@digest` — the immutable, cosign-signed image of the release (its digest is in the release notes) — while the tag keeps the version readable. Empty: `repository:tag`. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
-| logging.grafanaCollect.enabled | bool | `false` | Label the app pods (web, worker, beat, migrate) `logging.grafana.com/collect: "true"`, the label a Grafana log collector (Grafana Alloy, k8s-monitoring) discovers pods by. |
+| logging.grafanaCollect.enabled | bool | `false` | Label the app pods (web, worker, beat, migrate) `logging.grafana.com/collect: "true"`, the label a Grafana log collector (Grafana Alloy, k8s-monitoring) discovers pods by — set it on the bundled subcharts through their own `podLabels`. |
 | imagePullSecrets | list | `[]` | Pull secrets — needed for ghcr.io images of a private repository, e.g. `[{name: ghcr-pull}]`. |
 | nameOverride | string | `""` | Override the chart name in resource names. |
 | fullnameOverride | string | `""` | Override the resource-name prefix (the release fullname). |
@@ -357,8 +445,19 @@ with a `# --` comment (`# @default --` when the default is computed,
 | secrets.files.githubAppPrivateKey | string | `""` | GitHub App private key (PEM), for `files.create`. |
 | secrets.files.mountPath | string | `"/etc/advisoryhub/keys"` | Mount path of the key files in web and worker. |
 | secrets.files.defaultMode | int | `0440` | File mode — `0440`, not `0400`: Secret-volume files are root-owned and the arbitrary runtime UID reads them through the fsGroup (ssh's key-permission check only applies to keys the caller owns). |
-| extraEnv | list | `[]` | Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name, keeping its position; a reference to that name in its value (`HOME: $(HOME)/custom`) resolves to the replaced value. |
+| extraEnv | list | `[]` | Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name (the env map's, the bundled Valkey's URLs/credentials), keeping its position; a reference to that name in its value (`HOME: $(HOME)/custom`) resolves to the replaced value. |
 | extraEnvFrom | list | `[]` | Extra `envFrom` sources for every container, e.g. `[{secretRef: {name: another-secret}}]`. |
+| valkey.enabled | bool | `false` | Deploy the bundled Valkey ([official `valkey` chart](https://github.com/valkey-io/valkey-helm/tree/main/valkey), a single standalone instance) and wire the broker, results and cache URLs into web, worker and beat. `false` (the default): the three URLs come from the env Secret (external Valkey/Redis with `noeviction`). Refused while the env Secret still holds those URLs: remove them to switch a release to the bundled Valkey. The chart refuses replication, Sentinel, HAProxy and TLS (the app speaks plain `redis://` to one endpoint — use an external Valkey for those). |
+| valkey.auth.enabled | bool | `true` | Required by this chart (refused when `false`). |
+| valkey.auth.usersExistingSecret | string | `"{{ .Release.Name }}-valkey-password"` | Secret holding the `default` user's password (key `valkey.auth.aclUsers.default.passwordKey`) — required by this chart. The default, `<release>-valkey-password`, is generated by this chart: random 32-char alphanumeric, kept across upgrades through `lookup` (helm CLI). Or point it at your own Secret (URL-safe characters only — the password is embedded in `redis://` URLs). Templated by this chart (the app's `secretKeyRef`) and by the subchart (Valkey), each in its own context: use only `.Release.*`. |
+| valkey.auth.aclUsers.default.permissions | string | `"~* &* +@all"` | The app connects as `default` (broker, results and cache): every command, key and channel. `nopass` is refused here and in `valkey.auth.aclConfig` (AUTH off in effect). |
+| valkey.auth.aclUsers.default.passwordKey | string | `"password"` | Key of the password in `valkey.auth.usersExistingSecret`. |
+| valkey.extraConfig | string | `"maxmemory 256mb\nmaxmemory-policy noeviction\n"` | Lines appended to the generated `valkey.conf` — overriding this value replaces both lines: keep them. LOAD-BEARING (architecture.md §6.1): `maxmemory-policy noeviction` — an eviction would silently drop broker messages and rate-limit/maintenance keys, so the chart refuses any other policy here (Valkey's own default is `noeviction` too). `maxmemory` (required, not 0) stays below the memory limit, with headroom for the RDB fork: when full, Valkey rejects writes (visible errors) instead of being OOM-killed. |
+| valkey.persistence.enabled | bool | `true` | Keep queued tasks across a pod restart (RDB snapshots at Valkey's default save points) — Valkey stays ephemeral, the durable state lives in PostgreSQL (nothing to back up). |
+| valkey.persistence.size | string | `"1Gi"` | Volume size (the RDB snapshot is tiny). |
+| valkey.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Valkey resources (`maxmemory` must stay below the limit). |
+| valkey.serviceAccount.create | bool | `true` | Valkey's own ServiceAccount, whose token is not mounted (the subchart's `serviceAccount.automount: false`) — otherwise it runs as the namespace's `default` one. Valkey never talks to the Kubernetes API. |
+| valkey.metrics.enabled | bool | `false` | `redis_exporter` sidecar (port 9121). Requires `networkPolicy.enabled` (refused otherwise): its `/scrape?target=` endpoint authenticates to any target with the Valkey password, so only `networkPolicy.monitoringPeers` may reach it. |
 | web.replicaCount | int | `2` | web (gunicorn) replicas. |
 | web.gunicornWorkers | int | `4` | gunicorn workers per pod (`WEB_CONCURRENCY`). |
 | web.resources | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"250m","memory":"512Mi"}}` | web resources. |
@@ -450,9 +549,9 @@ with a `# --` comment (`# @default --` when the default is computed,
 | metrics.grafanaDashboards.labels | object | `{}` | Dashboard ConfigMap labels. |
 | metrics.grafanaDashboards.annotations | object | `{}` | Dashboard ConfigMap annotations. |
 | metrics.grafanaDashboards.datasourceUid | string | `"prometheus"` | Datasource uid the dashboards' `advisoryhub-prometheus` is rewritten to (empty keeps it). |
-| networkPolicy.enabled | bool | `false` | Ingress NetworkPolicies (router → web, monitoring → metrics, beat closed). |
+| networkPolicy.enabled | bool | `false` | Ingress NetworkPolicies (router → web, monitoring → metrics, beat closed, bundled Valkey reachable only from this release's pods). |
 | networkPolicy.ingressControllerPeers | list | `[{"namespaceSelector":{"matchLabels":{"policy-group.network.openshift.io/ingress":""}}},{"namespaceSelector":{"matchLabels":{"network.openshift.io/policy-group":"ingress"}}}]` | Peers allowed to reach web:8000. The defaults cover the OpenShift router on OVN and SDN; on vanilla Kubernetes use your ingress controller's namespace selector. |
 | networkPolicy.monitoringPeers | list | `[{"namespaceSelector":{"matchLabels":{"network.openshift.io/policy-group":"monitoring"}}}]` | Peers allowed to scrape metrics (web:8000, worker:9808). The default selects OpenShift's monitoring namespaces — `openshift-monitoring` and `openshift-user-workload-monitoring`, the one that scrapes the ServiceMonitors of application namespaces — which both carry `network.openshift.io/policy-group: monitoring`; on vanilla Kubernetes, select your Prometheus' namespace. |
-| networkPolicy.egress | list | `[]` | Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. |
+| networkPolicy.egress | list | `[]` | Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, an external Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. The rule to the bundled Valkey is appended automatically. |
 | tests.enabled | bool | `true` | `helm test` pod curling `/healthz` through the web Service. |
 | tests.image | string | `"curlimages/curl:8.8.0"` | Test pod image. |

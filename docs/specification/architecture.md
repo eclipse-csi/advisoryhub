@@ -830,7 +830,13 @@ Run a worker with `celery -A config worker -l info`. Run beat with
 **Ops:** the broker (db0), result backend (db1) and cache (db2) share one Valkey
 instance. Run it with `--maxmemory-policy noeviction` (the default) so an eviction
 can never silently drop broker messages or rate-limit/maintenance keys, and in prod
-use `rediss://` (TLS) + AUTH. `/readyz` can probe the broker when
+use `rediss://` (TLS) + AUTH. The Helm chart can bundle that instance (the
+official `valkey` chart, `valkey.enabled`, off by default): it wires the three URLs into
+web/worker/beat from the password Secret Valkey's `default` ACL user reads, and refuses
+to render values that set another eviction policy, no `maxmemory`, AUTH off or a `nopass`
+user (a check of the values as written, not of what an operator injects on purpose); it speaks plain `redis://` inside the cluster, so TLS or HA
+means disabling it for an external Valkey (`charts/advisoryhub/templates/_helpers.tpl`,
+`advisoryhub.validate` / `advisoryhub.valkeyEnv`). `/readyz` can probe the broker when
 `READYZ_INCLUDE_BROKER=True` (off by default — see §7.3).
 
 ### 6.2 Beat schedule

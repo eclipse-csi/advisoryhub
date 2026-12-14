@@ -104,7 +104,7 @@ spec:
   egress:
     {{- include "advisoryhub.networkPolicy.egress" . | nindent 4 }}
   {{- end }}
-{{- range $chart := list "valkey" }}
+{{- range $chart := list "valkey" "postgres" }}
 {{- $v := index $.Values $chart }}
 {{- if $v.enabled }}
 {{- $sub := dict "ctx" $ "chart" $chart }}

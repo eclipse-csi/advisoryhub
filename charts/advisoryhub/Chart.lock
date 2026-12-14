@@ -2,5 +2,8 @@ dependencies:
 - name: valkey
   repository: https://valkey.io/valkey-helm/
   version: 1.1.0
-digest: sha256:830a2500c702c4d6ad1ae43290781179a5f3d7edd319570c9689afdb93129337
-generated: "2026-12-11T18:53:13.191284707+01:00"
+- name: postgres
+  repository: oci://registry-1.docker.io/cloudpirates
+  version: 0.22.1
+digest: sha256:a0560fe2eff8686ce40571cf7298a1a5037c23e4c3b2937087c49d5d2c03a1c0
+generated: "2026-12-11T18:42:17.243095538+01:00"

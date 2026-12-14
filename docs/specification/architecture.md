@@ -836,7 +836,10 @@ web/worker/beat from the password Secret Valkey's `default` ACL user reads, and 
 to render values that set another eviction policy, no `maxmemory`, AUTH off or a `nopass`
 user (a check of the values as written, not of what an operator injects on purpose); it speaks plain `redis://` inside the cluster, so TLS or HA
 means disabling it for an external Valkey (`charts/advisoryhub/templates/_helpers.tpl`,
-`advisoryhub.validate` / `advisoryhub.valkeyEnv`). `/readyz` can probe the broker when
+`advisoryhub.validate` / `advisoryhub.valkeyEnv`). The chart can also bundle a dev/eval
+PostgreSQL (`postgres.enabled`, off by default — production uses an external one); it
+connects the app as a non-superuser role owning its database, so RLS stays enforced
+(§3.10). `/readyz` can probe the broker when
 `READYZ_INCLUDE_BROKER=True` (off by default — see §7.3).
 
 ### 6.2 Beat schedule

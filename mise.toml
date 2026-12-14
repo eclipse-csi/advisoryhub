@@ -30,6 +30,8 @@ prek = "0.4.8" # fast Rust pre-commit (aqua:j178/prek); `mise run setup` wires g
 helm = "4.2.2"        # aqua:helm/helm
 # renovate: datasource=github-releases depName=yannh/kubeconform extractVersion=^v(?<version>.+)$
 kubeconform = "0.8.0" # aqua:yannh/kubeconform
+# renovate: datasource=github-releases depName=kubernetes-sigs/kind extractVersion=^v(?<version>.+)$
+kind = "0.33.0"       # aqua:kubernetes-sigs/kind — throwaway cluster of the chart install test (chart-e2e)
 # renovate: datasource=github-releases depName=norwoodj/helm-docs extractVersion=^v(?<version>.+)$
 helm-docs = "1.15.0"  # aqua:norwoodj/helm-docs — chart README (`mise run helm-docs`)
 # Release toolchain (docs/contributing/releasing.md) — bootstrap binaries, same rationale.
@@ -127,7 +129,7 @@ run = "uv run zizmor --offline .github/workflows"
 
 # ---- Helm chart (charts/advisoryhub) ---------------------------------------
 [tasks.helm-deps]
-description = "Vendor the chart's subcharts (bundled Valkey) into charts/advisoryhub/charts/ from Chart.lock, registering the HTTP repositories first (dev/helm_repos.sh) — skipped when already present at the locked version"
+description = "Vendor the chart's subcharts (bundled Valkey, PostgreSQL) into charts/advisoryhub/charts/ from Chart.lock, registering the HTTP repositories first (dev/helm_repos.sh) — skipped when already present at the locked version"
 # lint/template fail outright without them. Skipping when present keeps the
 # offline `helm-validate -- -i` usable after a first fetch; `helm dependency
 # build` itself fails when Chart.lock is out of sync with Chart.yaml (refresh
@@ -149,6 +151,7 @@ run = [
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/minimal-values.yaml",
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/okd-values.yaml",
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/vanilla-values.yaml",
+  "helm lint charts/advisoryhub -f charts/advisoryhub/ci/install-values.yaml",
 ]
 
 [tasks.helm-template]
@@ -162,6 +165,11 @@ depends = ["helm-deps"]
 # Wrapped in a script: kubeconform's '{{.Group}}' schema-location placeholders
 # would otherwise be eaten by mise's own template engine.
 run = "bash dev/validate_chart.sh"
+
+[tasks.chart-e2e]
+description = "Install test of the chart on a throwaway kind cluster: build + load the image, helm install (ci/install-values.yaml), helm test, /readyz and /metrics-by-pod-IP checks, helm upgrade (dev/chart_e2e.sh; E2E_KEEP=1 keeps the cluster)"
+depends = ["helm-deps"]
+run = "bash dev/chart_e2e.sh"
 
 [tasks.helm-docs]
 description = "Regenerate charts/*/README.md from README.md.gotmpl + the values.yaml `# --` comments (helm-docs; same invocation as eclipse-csi/helm-charts)"

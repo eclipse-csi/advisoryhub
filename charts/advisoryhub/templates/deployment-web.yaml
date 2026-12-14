@@ -41,6 +41,7 @@ spec:
       securityContext:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
       terminationGracePeriodSeconds: {{ .Values.web.terminationGracePeriodSeconds }}
+      {{- include "advisoryhub.waitForMigrations" (dict "ctx" . "workload" "web") | nindent 6 }}
       containers:
         - name: web
           image: {{ include "advisoryhub.image" . }}

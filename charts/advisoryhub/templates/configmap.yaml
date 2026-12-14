@@ -1,3 +1,4 @@
+{{- include "advisoryhub.validate" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

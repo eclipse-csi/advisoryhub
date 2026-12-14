@@ -73,7 +73,7 @@ Demo login: `alice` / `correcthorsebatterystaple` (created by `dev/kanidm/setup.
 - `mise run lint` / `fix` / `typecheck` / `ty` — ruff + mypy + advisory ty
 - `mise run check` / `makemigrations-check` / `audit` — Django checks + pip-audit
 - `mise run verify-vendor` / `update-vendor` / `check-templates` / `check-imports` / `check-dockerfile` — vendored-asset checksum guard / re-vendor to the pinned `.VERSION` (the script Renovate runs as a postUpgradeTask) / template-comment guard / advisories→workflows import-direction guard / Dockerfile base-pin guard (verify, template, imports and dockerfile also run by prek/CI)
-- `mise run helm-lint` / `helm-template` / `helm-validate` / `verify-chart-assets` — Helm chart gates for `charts/advisoryhub` (lint + kubeconform render validation + observability-asset sync; also run by CI)
+- `mise run helm-lint` / `helm-template` / `helm-validate` / `verify-chart-assets` — Helm chart gates for `charts/advisoryhub` (lint + kubeconform render validation of the `ci/` fixtures + observability-asset sync; also run by CI)
 - `mise run helm-docs` / `helm-docs-check` — regenerate `charts/advisoryhub/README.md` with helm-docs from `README.md.gotmpl` (prose) + the `# --` comments of `values.yaml` (Values table) — never edit `README.md` by hand, document every new value with a `# --` comment / CI gate failing on a stale README
 - `mise run zizmor` — security-audit the GitHub Actions workflows (also run by prek + CI's workflow-security job; config in `.github/zizmor.yml`)
 - `mise run release` / `release-check` / `changelog` / `sbom` — cut a release / version-consistency gate / git-cliff notes / CycloneDX SBOM (see [Releases](#releases))

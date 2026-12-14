@@ -49,6 +49,13 @@ admin status:
 - Each **project security team** is a group referenced by the project's row; its
   members are owners of that project's advisories. Create one group per team and
   point the project at it (in-app, after first run).
+- **Claim values must be SPN-form** (`name@domain`): AdvisoryHub keeps only
+  values containing `@`, mirrors the part before it, and drops Kanidm's internal
+  `idm_*` groups ([INV-OIDC-4](../specification/invariant.md#inv-oidc-4)) — so
+  `advisoryhub-security@example.org` becomes `advisoryhub-security`. Kanidm emits
+  this form natively; with a provider that emits bare names (Keycloak, Okta,
+  Entra, …) name or map the groups with a suffix, otherwise every group is
+  silently dropped and nobody gets admin or team access.
 
 **Logout.** Set `OIDC_OP_LOGOUT_ENDPOINT` to the provider's `end_session_endpoint`
 for RP-initiated logout (AdvisoryHub stores the ID token so it can pass

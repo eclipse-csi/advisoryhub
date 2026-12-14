@@ -2634,23 +2634,26 @@ CVE-push status as "Pending" forever. A broker outage swallowed by
 [INV-PUB-7](#inv-pub-7)/[INV-SIM-5](#inv-sim-5)
 nothing *blocks* (there is no in-flight guard, multiple push tasks may
 coexist) — this is display truth, hence Medium. A `running` row older than
-the threshold cannot belong to a live attempt, short of a GitHub `Retry-After`
-of that order: a push is one GitHub API call of at most 3 attempts, each
-bounded by the client's connect/read timeouts (10 s/30 s), plus backoff — about
-165 s with the installation token request.
+the threshold cannot belong to a live attempt: a push is one GitHub API call
+of at most 3 attempts, each bounded by the client's connect/read timeouts
+(10 s/30 s), plus backoff or the wait a `Retry-After` header asks for, capped
+at 60 s — 280 s at worst with the installation token request.
 
 **Enforced in.**
 - `ghsa/services.py` — `reap_stale_cve_push_tasks` / `_reap_one_push`;
   `sync_ghsas_for_project` / `sync_ghsas_for_all_projects` (the load-bearing
   `transaction.atomic` that exempts `GhsaSyncRun`).
 - `ghsa/tasks.py` — `reap_stale_cve_push_tasks`.
+- `ghsa/client.py` — `_MAX_RETRY_AFTER` (the cap on a `Retry-After` wait that
+  bounds a push).
 - `config/settings/base.py` — `CELERY_BEAT_SCHEDULE["ghsa-cve-push-reaper"]`,
   `GHSA_CVE_PUSH_STALE_*` knobs.
 
 **Violation impact.** Operators misled: a dead push reads as in-flight on the
 advisory's GHSA panel indefinitely. No functional block.
 
-**Tests.** `ghsa/tests/test_reaper.py`.
+**Tests.** `ghsa/tests/test_reaper.py`; `ghsa/tests/test_client.py`
+(`test_retry_after_wait_is_capped`).
 
 **Related.** [INV-PUB-7](#inv-pub-7), [INV-SIM-5](#inv-sim-5),
 [INV-GHSA-1](#inv-ghsa-1).

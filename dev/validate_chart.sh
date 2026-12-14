@@ -108,6 +108,8 @@ reaper_refused() {
 }
 reaper_refused "a publication reaper threshold of 780 s" "runningAfterSeconds" \
   --set reaper.publication.runningAfterSeconds=780
+reaper_refused "a CVE-push reaper threshold of 280 s" "runningAfterSeconds" \
+  --set reaper.ghsaCvePush.runningAfterSeconds=280
 reaper_refused "a similarity reaper threshold of 1575 s" "must exceed 1575 s" \
   --set reaper.similarityCheck.runningAfterSeconds=1575
 reaper_refused "the default similarity threshold with a 300 s LLM timeout" "must exceed 3735 s" \

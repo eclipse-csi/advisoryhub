@@ -277,7 +277,7 @@ reaper:
     # -- `PUB_TASK_STALE_QUEUED_AFTER_SECONDS` — above the 3600 s broker visibility timeout.
     queuedAfterSeconds: 7200
   ghsaCvePush:
-    # -- `GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS` (INV-GHSA-2) — above 180 s: a push has no time limit, and its worst case is ~165 s (installation token, then 3 attempts of up to 40 s with backoff), more if GitHub answers with a long `Retry-After`; also clears the advisory's stuck "Pending" CVE-push badge.
+    # -- `GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS` (INV-GHSA-2) — above 280 s: a push has no time limit, and its worst case is 280 s (installation token, then 3 attempts of up to 40 s, each followed by backoff or a `Retry-After` wait capped at 60 s); also clears the advisory's stuck "Pending" CVE-push badge.
     runningAfterSeconds: 1800
     # -- `GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS` — above the 3600 s broker visibility timeout.
     queuedAfterSeconds: 7200

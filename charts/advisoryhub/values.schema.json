@@ -196,7 +196,7 @@
       }
     },
     "reaper": {
-      "$comment": "Bounds from the code: the hard time_limit of publication/tasks.py run_publication (660) and similarity/tasks.py run_similarity_check (360), a CVE push's worst case (ghsa/client.py: installation token, then _MAX_ATTEMPTS attempts of _CONNECT_TIMEOUT + _READ_TIMEOUT with backoff, ~165, rounded up to 180), the broker visibility_timeout of config/settings/base.py (3600).",
+      "$comment": "Bounds from the code (the worker's threads pool enforces no Celery time limit): the git timeouts of a publication run add up to 780 (publication/git_service.py), the similarity bound follows similarity.timeout and is checked at render (advisoryhub.validate), a CVE push's worst case (ghsa/client.py: installation token, then _MAX_ATTEMPTS attempts of _CONNECT_TIMEOUT + _READ_TIMEOUT, each followed by a wait of at most _MAX_RETRY_AFTER, 280), the broker visibility_timeout of config/settings/base.py (3600).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -212,7 +212,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "runningAfterSeconds": { "type": "integer", "exclusiveMinimum": 180 },
+            "runningAfterSeconds": { "type": "integer", "exclusiveMinimum": 280 },
             "queuedAfterSeconds": { "type": "integer", "exclusiveMinimum": 3600 }
           }
         },

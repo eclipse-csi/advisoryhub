@@ -9,7 +9,7 @@
 #     known-vulnerable runtime dep, so security never rides on bot cadence.
 #     Django is major/minor-ignored below: its LTS cap would otherwise hide 5.2.x
 #     patch releases from the bot entirely (see the comment on the rule).
-#   * docker — base-image bumps for the Dockerfile; the Trivy gate still fails
+#   * docker — base-image bumps for the Dockerfile and .oss-scanner/Dockerfile; the Trivy gate still fails
 #     the build on a vulnerable base. Dependabot only parses LITERAL
 #     `FROM image:tag@sha256:…` lines — an ARG-held `FROM ${VAR}` image is
 #     silently skipped (it was, 2026-06 → 2026-11: zero docker deps found), so
@@ -96,7 +96,10 @@ updates:
       include: scope
 
   - package-ecosystem: docker
-    directory: "/"
+    # the Dockerfile, and the build environment of the OSS Scanner (public bases only)
+    directories:
+      - "/"
+      - "/.oss-scanner"
     registries:
       - dhi-io
     schedule:

@@ -6656,8 +6656,10 @@ CVE-push status as "Pending" forever. A broker outage swallowed by
 <a href="#inv-pub-7">INV-PUB-7</a>/<a href="#inv-sim-5">INV-SIM-5</a>
 nothing <em>blocks</em> (there is no in-flight guard, multiple push tasks may
 coexist) — this is display truth, hence Medium. A <code>running</code> row older than
-the threshold cannot belong to a live attempt: a push is one GitHub API call
-bounded by the client's connect/read timeouts (10 s/30 s).</p>
+the threshold cannot belong to a live attempt, short of a GitHub <code>Retry-After</code>
+of that order: a push is one GitHub API call of at most 3 attempts, each
+bounded by the client's connect/read timeouts (10 s/30 s), plus backoff — about
+165 s with the installation token request.</p>
 <p><strong>Enforced in.</strong>
 - <code>ghsa/services.py</code> — <code>reap_stale_cve_push_tasks</code> / <code>_reap_one_push</code>;
   <code>sync_ghsas_for_project</code> / <code>sync_ghsas_for_all_projects</code> (the load-bearing

@@ -1405,7 +1405,7 @@ backing stores</strong>, an <strong>identity provider</strong>, and one <strong>
 <ul>
 <li><strong>Python 3.14</strong> (pinned in <code>.python-version</code>) — for building the image / running
   management commands.</li>
-<li><strong>PostgreSQL</strong> (the dev stack uses 16) — reachable via <code>DATABASE_URL</code>.</li>
+<li><strong>PostgreSQL</strong> (the dev stack uses 19) — reachable via <code>DATABASE_URL</code>.</li>
 <li><strong>Valkey or Redis</strong>, run with <code>--maxmemory-policy noeviction</code> so an eviction can
   never silently drop a broker message or a rate-limit/maintenance key.</li>
 <li><strong>An OIDC identity provider</strong> (Kanidm, Keycloak, Okta, Entra, …) where you can

@@ -1669,13 +1669,11 @@ modules and the complete variable catalogue.</p>
 <li><strong><code>.env.example</code></strong> — an annotated reference of the production knobs, grouped and
   marked <em>secret</em> vs <em>config</em>. It is <strong>not</strong> loaded by docker-compose; it exists to
   copy into your platform's secret manager.</li>
-<li><strong><code>config/settings/base.py</code></strong> — the authoritative schema (defaults and types). A
-  few knobs are read here but omitted from <code>.env.example</code>; those rows are marked
-  <strong>†</strong> below.</li>
+<li><strong><code>config/settings/base.py</code></strong> — the authoritative schema (defaults and types).
+  Every variable below is also in <code>.env.example</code>.</li>
 </ul>
 <p>Legend: <strong>Secret</strong> = must come from a vault, never a committed manifest.
-<strong>Required</strong> = has no usable production default. <strong>†</strong> = read by <code>base.py</code> but not
-listed in <code>.env.example</code>.</p>
+<strong>Required</strong> = has no usable production default.</p>
 <hr />
 <h2 id="1-settings-modules">1. Settings modules<a class="headerlink" href="#1-settings-modules" title="Permanent link">&para;</a></h2>
 <p><code>config/settings/</code> holds four modules; the active one is chosen by
@@ -1745,6 +1743,16 @@ What <code>prod.py</code> changes is detailed in
 <td><code>DJANGO_TIME_ZONE</code></td>
 <td><code>UTC</code></td>
 <td>Keep <code>UTC</code>.</td>
+</tr>
+<tr>
+<td><code>ADVISORYHUB_REPO_URL</code></td>
+<td><code>https://github.com/eclipse-csi/advisoryhub</code></td>
+<td>AdvisoryHub's own repository: the footer's "Report an issue" (<code>/issues/new</code>) and "Report a vulnerability in AdvisoryHub" (<code>/security/advisories/new</code>) links derive from it. Empty removes both links.</td>
+</tr>
+<tr>
+<td><code>ADVISORYHUB_DISCUSSIONS_URL</code></td>
+<td><code>https://github.com/orgs/eclipse-csi/discussions</code></td>
+<td>Target of the footer's "Ask a question" link. Empty removes it.</td>
 </tr>
 </tbody>
 </table>
@@ -1836,7 +1844,7 @@ end-to-end setup. All endpoints come from your provider's discovery document.</p
 <td>Keep <code>True</code> in prod; dev sets <code>False</code> for Kanidm's self-signed cert.</td>
 </tr>
 <tr>
-<td><code>OIDC_USE_PKCE</code> †</td>
+<td><code>OIDC_USE_PKCE</code></td>
 <td><code>True</code></td>
 <td>PKCE (<code>S256</code>); most modern providers require it.</td>
 </tr>
@@ -1853,7 +1861,7 @@ end-to-end setup. All endpoints come from your provider's discovery document.</p
 <tr>
 <td><code>OIDC_REQUIRE_EMAIL_VERIFIED</code></td>
 <td><code>False</code></td>
-<td>Also refuses to create or link an account from an email whose <code>email_verified</code> claim is <em>absent</em>; an explicit <code>false</code> refuses already, short of <code>OIDC_TRUST_EMAIL</code> (<a href="../../specification/invariant/#inv-oidc-6">INV-OIDC-6</a>). Keep <code>False</code> for Kanidm, which omits the claim; set <code>True</code> for a provider that allows unverified-email signup or federates an upstream forwarding <code>email</code> without re-verification.</td>
+<td>Also refuses to create or link an account from an email whose <code>email_verified</code> claim is <em>absent</em>; an explicit <code>false</code> refuses already, short of <code>OIDC_TRUST_EMAIL</code> (<a href="../../specification/invariant/#inv-oidc-6">INV-OIDC-6</a>). The app reads the claim from the userinfo response (<code>OIDC_OP_USER_ENDPOINT</code>), not the ID token: check that response before setting <code>True</code>. Keep <code>False</code> for Kanidm, which omits the claim; set <code>True</code> for a provider that allows unverified-email signup or federates an upstream forwarding <code>email</code> without re-verification.</td>
 </tr>
 <tr>
 <td><code>OIDC_TRUST_EMAIL</code></td>
@@ -1962,6 +1970,11 @@ end-to-end setup. All endpoints come from your provider's discovery document.</p
 <td>Implicit TLS (usually port <code>465</code>).</td>
 </tr>
 <tr>
+<td><code>EMAIL_TIMEOUT</code></td>
+<td><code>30</code></td>
+<td>Seconds; bounds every SMTP operation so a hung relay cannot wedge a worker.</td>
+</tr>
+<tr>
 <td><code>ADVISORYHUB_BASE_URL</code></td>
 <td><em>(empty)</em></td>
 <td>Absolute-URL base for links in notification emails, e.g. <code>https://advisoryhub.example.org</code>. Empty keeps links site-relative (they won't resolve from a mail client).</td>
@@ -2039,6 +2052,16 @@ end-to-end setup. All endpoints come from your provider's discovery document.</p
 <td><code>eclipse</code></td>
 <td>CNA short name written into the CVE record.</td>
 </tr>
+<tr>
+<td><code>PUB_TASK_STALE_RUNNING_AFTER_SECONDS</code></td>
+<td><code>1800</code></td>
+<td>The stale-task reaper (beat, every 10 min) fails a task still <code>running</code> this long after <code>started_at</code> (worker killed mid-run), so it stops blocking publish (<a href="../../specification/invariant/#inv-pub-7">INV-PUB-7</a>). Must exceed a run's worst case, 780 s: the worker's threads pool does not enforce the task's time limit, so the bound is the sum of the git commands' own timeouts.</td>
+</tr>
+<tr>
+<td><code>PUB_TASK_STALE_QUEUED_AFTER_SECONDS</code></td>
+<td><code>7200</code></td>
+<td>Same for a task still <code>queued</code> after <code>created_at</code> (enqueue lost to a broker outage). Must exceed the broker visibility timeout (3600 s).</td>
+</tr>
 </tbody>
 </table>
 <h2 id="9-ghsa--github-app--pmi">9. GHSA / GitHub App &amp; PMI<a class="headerlink" href="#9-ghsa--github-app--pmi" title="Permanent link">&para;</a></h2>
@@ -2081,6 +2104,31 @@ end-to-end setup. All endpoints come from your provider's discovery document.</p
 <td><code>GITHUB_APP_API_BASE_URL</code></td>
 <td><code>https://api.github.com</code></td>
 <td>Override for GitHub Enterprise.</td>
+</tr>
+<tr>
+<td><code>GHSA_AUTO_PUBLISH_ENABLED</code></td>
+<td><code>True</code></td>
+<td>Publish a GHSA-linked advisory when GitHub publishes it, and re-publish it when its synced content changes (<a href="../../specification/invariant/#inv-ghsa-3">INV-GHSA-3</a>). <code>False</code> leaves only the admins' manual publish.</td>
+</tr>
+<tr>
+<td><code>GHSA_SYNC_INTERVAL_HOURS</code></td>
+<td><code>6</code></td>
+<td>Beat cadence of the reconcile poll re-syncing active GHSA-linked advisories.</td>
+</tr>
+<tr>
+<td><code>GHSA_DISCOVERY_INTERVAL_HOURS</code></td>
+<td><code>24</code></td>
+<td>Beat cadence of the full discovery sweep, the backstop for undelivered webhooks; on-demand discovery from the admin console is the primary path.</td>
+</tr>
+<tr>
+<td><code>GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS</code></td>
+<td><code>1800</code></td>
+<td>The CVE-push reaper (beat, every 10 min) fails a push still <code>running</code> this long, and clears the advisory's stuck "Pending" badge. Must exceed a push's worst case: no time limit, ~165 s (installation token, then 3 attempts of up to 40 s with backoff), more if GitHub answers with a long <code>Retry-After</code>. Database only: runs even with <code>GHSA_FEATURE_ENABLED</code> off.</td>
+</tr>
+<tr>
+<td><code>GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS</code></td>
+<td><code>7200</code></td>
+<td>Same for a push still <code>queued</code>. Must exceed the broker visibility timeout (3600 s).</td>
 </tr>
 <tr>
 <td><code>PMI_API_BASE_URL</code></td>
@@ -2200,6 +2248,16 @@ to reach the configured LLM provider (<a href="../../specification/invariant/#in
 <td><code>20</code></td>
 <td>Store matches at/above this confidence (0–100).</td>
 </tr>
+<tr>
+<td><code>SIMILARITY_CHECK_STALE_RUNNING_AFTER_SECONDS</code></td>
+<td><code>1800</code></td>
+<td>The similarity reaper (beat, every 10 min) fails a check still <code>running</code> this long, so the panel's re-run button works again. Must exceed a check's worst case, <code>12 × (10 + SIMILARITY_LLM_TIMEOUT) + 15</code> s (1575 s by default), and twice that with <code>SIMILARITY_LLM_PROVIDER=openai</code> (3150 s: its adapter may send each request again without <code>response_format</code>) — raise the default there: the worker's threads pool does not enforce the task's time limit, so the bound is the LLM requests' own timeouts and retries. Database only: runs even with <code>SIMILARITY_CHECK_ENABLED</code> off.</td>
+</tr>
+<tr>
+<td><code>SIMILARITY_CHECK_STALE_QUEUED_AFTER_SECONDS</code></td>
+<td><code>7200</code></td>
+<td>Same for a check still <code>queued</code>. Must exceed the broker visibility timeout (3600 s).</td>
+</tr>
 </tbody>
 </table>
 <h2 id="12-public-report-intake">12. Public report intake<a class="headerlink" href="#12-public-report-intake" title="Permanent link">&para;</a></h2>
@@ -2213,27 +2271,27 @@ to reach the configured LLM provider (<a href="../../specification/invariant/#in
 </thead>
 <tbody>
 <tr>
-<td><code>ALTCHA_HMAC_KEY</code> †</td>
+<td><code>ALTCHA_HMAC_KEY</code></td>
 <td><em>(empty)</em></td>
 <td><strong>Secret.</strong> Enables the self-hosted ALTCHA proof-of-work captcha on the public form for anonymous reporters; empty leaves the form captcha-free (honeypot + rate limits still apply). Widget assets are vendored and served same-origin — no CDN or CSP change. Replay protection uses the <code>default</code> cache (set <code>CACHE_URL</code> so it holds across processes).</td>
 </tr>
 <tr>
-<td><code>RATELIMIT_INTAKE_ANON</code> †</td>
+<td><code>RATELIMIT_INTAKE_ANON</code></td>
 <td><code>5/h</code></td>
 <td>Per-IP limit for anonymous report submission.</td>
 </tr>
 <tr>
-<td><code>RATELIMIT_INTAKE_USER</code> †</td>
+<td><code>RATELIMIT_INTAKE_USER</code></td>
 <td><code>20/h</code></td>
 <td>Per-user limit for authenticated submission.</td>
 </tr>
 <tr>
-<td><code>INTAKE_REPORT_RETENTION_DAYS</code> †</td>
+<td><code>INTAKE_REPORT_RETENTION_DAYS</code></td>
 <td><code>365</code></td>
 <td>Horizon after which intake PII is scrubbed (see <code>prune_reports</code>).</td>
 </tr>
 <tr>
-<td><code>INTAKE_DISABLED</code> †</td>
+<td><code>INTAKE_DISABLED</code></td>
 <td><code>False</code></td>
 <td>Kill switch for the public <code>/report/</code> form.</td>
 </tr>
@@ -2308,7 +2366,7 @@ Prometheus scrapes see real status codes instead of 301s.</p>
 <td>Tracing sample rate (0.0–1.0).</td>
 </tr>
 <tr>
-<td><code>SENTRY_RELEASE</code> †</td>
+<td><code>SENTRY_RELEASE</code></td>
 <td><em>(unset)</em></td>
 <td>Optional release tag on Sentry events. Read straight from the OS env (<code>common/sentry.py</code>).</td>
 </tr>

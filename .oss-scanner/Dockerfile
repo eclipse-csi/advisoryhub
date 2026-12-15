@@ -4,9 +4,12 @@
 # image offline: every dependency the code and the tests need is installed here.
 #
 # Unlike the production Dockerfile this uses the public python image (no dhi.io login) and bundles a local
-# PostgreSQL server for the test suite. The build, the tests and the server run as the unprivileged user "scanner",
-# and the server keeps its data in $PGDATA. PostgreSQL refuses to run as root, as the scanner does: start it with
-#   su scanner -c "pg_ctl -w -l /tmp/postgres.log start" && pytest
+# PostgreSQL server for the test suite, which keeps its data in $PGDATA. The build, the tests and the server run as
+# the unprivileged user "scanner", which is also the user of this image on its own:
+#   pg_ctl -w -l /tmp/postgres.log start && pytest
+# The scanner's shell runs as root (with HOME=/root), where PostgreSQL refuses to start: switch to "scanner", with
+# its home and git identity, for both:
+#   su scanner -c 'pg_ctl -w -l /tmp/postgres.log start && pytest'
 FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv-dist
 
 FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604

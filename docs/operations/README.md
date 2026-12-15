@@ -62,7 +62,7 @@ The full architecture, pipelines, and rationale are in
 
 - **Python 3.14** (pinned in `.python-version`) — for building the image / running
   management commands.
-- **PostgreSQL** (the dev stack uses 16) — reachable via `DATABASE_URL`.
+- **PostgreSQL** (the dev stack uses 19) — reachable via `DATABASE_URL`.
 - **Valkey or Redis**, run with `--maxmemory-policy noeviction` so an eviction can
   never silently drop a broker message or a rate-limit/maintenance key.
 - **An OIDC identity provider** (Kanidm, Keycloak, Okta, Entra, …) where you can

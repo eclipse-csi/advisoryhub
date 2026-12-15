@@ -10,9 +10,9 @@
 # The scanner's shell runs as root (with HOME=/root), where PostgreSQL refuses to start: switch to "scanner", with
 # its home and git identity, for both:
 #   su scanner -c 'pg_ctl -w -l /tmp/postgres.log start && pytest'
-FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv-dist
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv-dist
 
-FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
 
 COPY --from=uv-dist /uv /usr/local/bin/uv
 

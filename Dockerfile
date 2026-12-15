@@ -27,7 +27,7 @@
 
 # uv as a static binary copied from its (digest-pinned) distroless image —
 # no pip bootstrap, identical mechanism in every stage.
-FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv-dist
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv-dist
 
 # DHI "dev" variant (hardened Debian 13 + bash/apt, runs as root): base of
 # the compose dev stage and of every build stage — uv sync, collectstatic,
@@ -36,12 +36,12 @@ FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38
 # The Python patch in the tag MUST equal .python-version (guarded): a
 # Dependabot tag bump fails CI until .python-version (and, if its CPython
 # list lags, mise's uv pin) is bumped on the same PR.
-FROM dhi.io/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e AS dhi-dev
+FROM dhi.io/python:3.14.11-debian13-dev@sha256:3fc7669d54c2e072fac8ae26907fb29373bd754136185a324dc202b863aead15 AS dhi-dev
 
 # DHI runtime variant: what actually deploys. git/ssh/libnss_wrapper come
 # from the runtime-deps stage (same Debian 13 release line, so any
 # overwritten library is byte-identical). Same Python-patch rule as above.
-FROM dhi.io/python:3.14.10-debian13@sha256:814e5be216d2488f8df21303580f18d05273068841f0de5e1676e215c074ac5d AS dhi-runtime
+FROM dhi.io/python:3.14.11-debian13@sha256:cbf9a2f46b8e97cb1fba89e5efe0adb79bfc61d97b8ed6b86afecacc2ebbd374 AS dhi-runtime
 
 # ---------------------------------------------------------------------------
 # dev — used by docker-compose (build target: dev)

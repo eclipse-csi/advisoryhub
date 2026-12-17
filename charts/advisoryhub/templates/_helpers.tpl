@@ -305,10 +305,11 @@ SENTRY_TRACES_SAMPLE_RATE: {{ .Values.sentry.tracesSampleRate | quote }}
 {{- end }}
 
 {{/*
-Bundled subchart (the official valkey chart).
-Names mirror the subchart's name / fullname / selectorLabels helpers so the
-URLs and NetworkPolicies reach its Service and pods. .Values.<chart> carries
-the subchart's defaults coalesced with our overrides. Pass (dict "ctx" $ "chart" "valkey").
+Bundled subcharts (the official valkey chart, cloudpirates postgres).
+Names mirror the subcharts' name / fullname / selectorLabels helpers (the same
+scheme in both families) so the URLs and NetworkPolicies reach their Services
+and pods. .Values.<chart> carries the subchart's defaults coalesced with our
+overrides. Pass (dict "ctx" $ "chart" "valkey").
 */}}
 {{- define "advisoryhub.sub.name" -}}
 {{- $v := index .ctx.Values .chart -}}
@@ -329,7 +330,8 @@ the subchart's defaults coalesced with our overrides. Pass (dict "ctx" $ "chart"
 {{- end -}}
 {{- end }}
 
-{{/* In-cluster DNS name of the subchart's Service — in the release namespace. */}}
+{{/* In-cluster DNS name of the subchart's Service — in the release namespace
+(advisoryhub.validate refuses a namespace override). */}}
 {{- define "advisoryhub.sub.host" -}}
 {{- $v := index .ctx.Values .chart -}}
 {{- printf "%s.%s.svc" (include "advisoryhub.sub.fullname" .) .ctx.Release.Namespace -}}
@@ -343,10 +345,11 @@ app.kubernetes.io/instance: {{ .ctx.Release.Name }}
 {{- end }}
 
 {{/* Container port of the subchart's pods (what NetworkPolicies match): the
-valkey chart listens on its service.port. */}}
+cloudpirates chart's service.targetPort; the valkey chart
+listens on its service.port. */}}
 {{- define "advisoryhub.sub.targetPort" -}}
 {{- $v := index .ctx.Values .chart -}}
-{{- $v.service.port -}}
+{{- $v.service.targetPort | default $v.service.port -}}
 {{- end }}
 
 {{- define "advisoryhub.valkey.host" -}}
@@ -378,9 +381,89 @@ subchart's rule). */}}
 {{- printf "%s-valkey-password" .Release.Name -}}
 {{- end }}
 
+{{- define "advisoryhub.postgres.host" -}}
+{{- include "advisoryhub.sub.host" (dict "ctx" . "chart" "postgres") -}}
+{{- end }}
+
+{{- define "advisoryhub.postgres.port" -}}
+{{- .Values.postgres.service.port | default 5432 -}}
+{{- end }}
+
+{{/*
+"true" when a pre-upgrade hook can reach the bundled PostgreSQL as the release
+stands before Helm applies the new one: its StatefulSet has a ready pod, and
+its Service already exposes the port DATABASE_URL and wait-for-postgres will
+dial. Seen through lookup (helm CLI); empty under helm template.
+*/}}
+{{- define "advisoryhub.postgres.reachable" -}}
+{{- $name := include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "postgres") -}}
+{{- $sts := lookup "apps/v1" "StatefulSet" .Release.Namespace $name -}}
+{{- $svc := lookup "v1" "Service" .Release.Namespace $name -}}
+{{- $want := include "advisoryhub.postgres.port" . | int -}}
+{{- $portOk := false -}}
+{{- range (dig "spec" "ports" (list) $svc) -}}
+{{- if eq (int .port) $want -}}{{- $portOk = true -}}{{- end -}}
+{{- end -}}
+{{- if and $portOk (ge (int (dig "status" "readyReplicas" 0 $sts)) 1) }}true{{ end -}}
+{{- end }}
+
+{{/*
+"true" when the migrate Job must be a plain resource created with the release
+rather than a pre-install/pre-upgrade hook: the release itself creates what the
+Job needs to start, which does not exist before Helm applies the release — the
+bundled PostgreSQL (postgres.enabled). As a hook, the Job would wait for it while
+Helm waits for the hook before creating it: a deadlock. Always so on install
+with it enabled; on upgrade whenever the hook could not reach the database
+before Helm applies the release (advisoryhub.postgres.reachable): it was just
+enabled, a failed install left it without a ready pod (the repair is in the
+release Helm has yet to apply), or postgres.service.port changes (the Service
+still exposes the old port). Seen through `lookup`.
+`helm template` renders every revision as an install: applying its output is
+not supported (chart README, Upgrades & rollback — a plain Job's pod template
+is immutable).
+*/}}
+{{- define "advisoryhub.migrate.withRelease" -}}
+{{- $with := false -}}
+{{- if .Release.IsInstall -}}
+{{- $with = .Values.postgres.enabled -}}
+{{- else -}}
+{{- if and .Values.postgres.enabled (not (include "advisoryhub.postgres.reachable" .)) -}}
+{{- $with = true -}}
+{{- end -}}
+{{- end -}}
+{{- if $with }}true{{ end -}}
+{{- end }}
+
+{{/*
+Name of the migrate Job. As a hook, <fullname>-migrate: before-hook-creation
+replaces the previous run. Created with the release (advisoryhub.migrate.withRelease),
+suffixed with the release revision: a Job's pod template is immutable and a
+finished Job never runs again, so a retried install/upgrade (e.g. after the
+Job hit its deadline waiting for the database) must get a
+fresh Job, not the failed one back. Helm deletes the previous revision's Job
+with the resources the new revision no longer renders. At most 63 characters.
+*/}}
+{{- define "advisoryhub.migrate.jobName" -}}
+{{- $base := printf "%s-migrate" (include "advisoryhub.fullname" .) -}}
+{{- if include "advisoryhub.migrate.withRelease" . -}}
+{{- printf "%s-%d" ($base | trunc 56 | trimSuffix "-") (int .Release.Revision) -}}
+{{- else -}}
+{{- $base | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end }}
+
 {{/* Env vars the bundled Valkey provides to web/worker/beat (JSON list). */}}
 {{- define "advisoryhub.valkey.urlKeys" -}}
 {{- list "CELERY_BROKER_URL" "CELERY_RESULT_BACKEND" "CACHE_URL" | toJson -}}
+{{- end }}
+
+{{/* Secret holding the app role (the subchart's customUser) credentials. */}}
+{{- define "advisoryhub.postgres.userSecretName" -}}
+{{- if .Values.postgres.customUser.existingSecret -}}
+{{- tpl .Values.postgres.customUser.existingSecret . -}}
+{{- else -}}
+{{- printf "%s-custom-user-credentials" (include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "postgres")) -}}
+{{- end -}}
 {{- end }}
 
 {{/*
@@ -388,6 +471,31 @@ Render-time guards: refuse settings the app cannot work with. Included once,
 from configmap.yaml.
 */}}
 {{- define "advisoryhub.validate" -}}
+{{- /* The bundled services run in the release namespace: the app reads their
+Secrets there (secretKeyRef — a Secret cannot be referenced across
+namespaces), and the NetworkPolicies select their pods there. */ -}}
+{{- range $chart, $key := dict "postgres" "namespaceOverride" -}}
+{{- $v := index $.Values $chart -}}
+{{- $override := index $v $key -}}
+{{- if and $v.enabled $override (ne (toString $override) $.Release.Namespace) -}}
+{{- fail (printf "%s.%s (%s) is not supported: the bundled %s runs in the release namespace (%s), where the app reads its Secret and the NetworkPolicies select its pods" $chart $key $override $chart $.Release.Namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- /* Two migrate Jobs must never run at once: Django takes no lock, so both
+would apply the same pending migrations. A Job created with the release
+(advisoryhub.migrate.withRelease) outlives a `helm install/upgrade` that timed
+out, and a retry starts another one — a pre-upgrade hook before Helm touches
+the release's resources, or the next revision's Job before Helm deletes the
+previous one. Refuse the render while a migrate Job of this release still has
+an active pod. Seen through lookup (helm CLI); empty under helm template. */ -}}
+{{- if .Values.migrate.enabled -}}
+{{- range dig "items" (list) (lookup "batch/v1" "Job" .Release.Namespace "") -}}
+{{- $labels := dig "metadata" "labels" (dict) . -}}
+{{- if and (eq (get $labels "app.kubernetes.io/name") (include "advisoryhub.name" $)) (eq (get $labels "app.kubernetes.io/instance") $.Release.Name) (eq (get $labels "app.kubernetes.io/component") "migrate") (gt (int (dig "status" "active" 0 .)) 0) -}}
+{{- fail (printf "migrate Job %s of this release is still running: a second one would apply the same migrations concurrently. Wait for it to finish (kubectl -n %s wait --for=condition=complete job/%s), or delete it if it cannot (kubectl -n %s delete job %s), then run the command again" .metadata.name $.Release.Namespace .metadata.name $.Release.Namespace .metadata.name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- /* The app refuses to boot with both (config/settings/_guards.py,
 INV-OIDC-6): fail the render rather than crash-loop the migrate Job and pods. */ -}}
 {{- if and .Values.oidc.trustEmail .Values.oidc.requireEmailVerified -}}
@@ -490,6 +598,22 @@ is not supported for deploying). */ -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.postgres.enabled -}}
+{{- with .Values.postgres -}}
+{{- if not (or .customUser.name .customUser.existingSecret) -}}
+{{- fail "postgres.customUser.name (or customUser.existingSecret) must be set: the app must connect as a non-superuser role owning its database — a superuser is never subject to row-level security (INV-CONF-2)" -}}
+{{- end -}}
+{{- /* Without replication, each replica is an independent database behind the
+same Service: the migrations and the app could reach different schemas. And
+with none there is no database at all (`default` would take 0 for unset). */ -}}
+{{- if and (not (kindIs "invalid" .replicaCount)) (ne (int .replicaCount) 1) -}}
+{{- fail (printf "postgres.replicaCount must be 1 (got %v): without replication each replica is an independent database behind one Service — the bundled PostgreSQL is a single dev/eval instance" .replicaCount) -}}
+{{- end -}}
+{{- if .replication.enabled -}}
+{{- fail "postgres.replication is not supported: the bundled PostgreSQL is a single dev/eval instance — use postgres.enabled=false and an external PostgreSQL" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{/*
@@ -518,16 +642,55 @@ win over the same keys in the env Secret.
 {{- end }}
 
 {{/*
+Container env for the bundled PostgreSQL (web, worker, beat AND migrate —
+on install the migrate Job is created alongside PostgreSQL). DATABASE_URL
+connects as the subchart's customUser — a non-superuser role owning its
+database, so FORCE ROW LEVEL SECURITY applies — reading user, password and
+database from the same Secret keys the subchart uses, expanded by Kubernetes.
+*/}}
+{{- define "advisoryhub.postgresEnv" -}}
+{{- if .Values.postgres.enabled }}
+{{- $cu := .Values.postgres.customUser -}}
+{{- $secret := include "advisoryhub.postgres.userSecretName" . -}}
+- name: POSTGRES_APP_USER
+  {{- if $cu.secretKeys.name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ tpl $cu.secretKeys.name . | quote }}
+  {{- else }}
+  value: {{ tpl $cu.name . | quote }}
+  {{- end }}
+- name: POSTGRES_APP_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ tpl $cu.secretKeys.password . | quote }}
+- name: POSTGRES_APP_DB
+  {{- if $cu.secretKeys.database }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ tpl $cu.secretKeys.database . | quote }}
+  {{- else }}
+  value: {{ tpl (default $cu.name $cu.database) . | quote }}
+  {{- end }}
+- name: DATABASE_URL
+  value: {{ printf "postgres://$(POSTGRES_APP_USER):$(POSTGRES_APP_PASSWORD)@%s:%v/$(POSTGRES_APP_DB)" (include "advisoryhub.postgres.host" .) (include "advisoryhub.postgres.port" .) | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
 Egress rules for the app NetworkPolicies: networkPolicy.egress, plus — when
 it is non-empty (Egress enforced) — a rule to each bundled subchart's pods,
-so restricting egress never silently cuts the broker off.
+so restricting egress never silently cuts the broker or database off.
 */}}
 {{- define "advisoryhub.networkPolicy.egress" -}}
 {{- with .Values.networkPolicy.egress -}}
 {{ toYaml . }}
 {{- end }}
 {{- if .Values.networkPolicy.egress }}
-{{- range $chart := list "valkey" }}
+{{- range $chart := list "valkey" "postgres" }}
 {{- if (index $.Values $chart).enabled }}
 {{- $sub := dict "ctx" $ "chart" $chart }}
 - to:

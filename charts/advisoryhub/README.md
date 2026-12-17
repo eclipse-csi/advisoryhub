@@ -3,8 +3,8 @@
 Deploys AdvisoryHub — web (gunicorn), Celery worker, Celery beat — from the
 single image published at `ghcr.io/eclipse-csi/advisoryhub`, plus a migration
 hook Job, Route/Ingress exposure, probes, PDB/HPA, NetworkPolicies, an
-optional bundled Valkey (Celery broker, results, cache),
-and optional prometheus-operator / Grafana
+optional bundled Valkey (Celery broker, results, cache) and, for dev/eval,
+PostgreSQL, and optional prometheus-operator / Grafana
 wiring for the cluster's own monitoring.
 
 End-to-end walkthrough (OKD and vanilla Kubernetes):
@@ -25,7 +25,9 @@ render: see their comment in `values.yaml`.
 
 ## Prerequisites (in production the chart deploys NONE of these)
 
-- **PostgreSQL** — the only stateful store (`DATABASE_URL`).
+- **PostgreSQL** — the only stateful store (`DATABASE_URL`), external in
+  production. `postgres.enabled: true` bundles one for dev/eval only (see
+  [Bundled PostgreSQL](#bundled-postgresql-postgres--deveval-only)).
 - **OIDC provider** (confidential client — [OIDC provider](#oidc-provider-oidc)).
 - **Valkey/Redis** (Celery broker and results, cache) with
   `--maxmemory-policy noeviction`: its broker (`/0`), results (`/1`) and
@@ -107,6 +109,40 @@ value is passed to it; the chart only overrides what AdvisoryHub depends on:
   `valkey.metrics.enabled`; a non-empty `networkPolicy.egress` gets the
   app→Valkey rule appended.
 
+## Bundled PostgreSQL (`postgres.*`) — dev/eval only
+
+`postgres.enabled: true` (off by default) adds the [cloudpirates `postgres`
+chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres)
+(pinned like Valkey). Production keeps PostgreSQL external — a managed or
+operated server with backups, `DATABASE_URL` in the env Secret.
+
+- **The app connects as a non-superuser role owning its database**: the
+  subchart's `customUser` (`advisoryhub`/`advisoryhub` by default), created
+  at initdb. A superuser is never subject to row-level security, so the
+  chart refuses to render without `customUser` (INV-CONF-2); as the
+  database owner the role can create the trusted `pg_trgm` extension the
+  migrations need.
+- **`DATABASE_URL` is wired for you** into web, worker, beat and the migrate
+  Job, user/password/database read from the subchart's customUser Secret
+  (`<release>-postgres-custom-user-credentials`, password generated once and
+  kept across upgrades) and expanded by Kubernetes — it wins over the env
+  Secret's `DATABASE_URL`.
+- **On install the migrate Job is created with the release** (the database
+  doesn't exist at pre-install hook time): an initContainer waits for
+  PostgreSQL to accept connections, and the app pods wait for the migrations
+  (`migrate.waitForMigrations`); pre-upgrade hook afterwards — except on an
+  upgrade where the hook could not reach the database first (no ready
+  PostgreSQL pod after a failed install, or a change of
+  `postgres.service.port`): the Job is then created with the release again.
+  Enable it at install time — moving an existing release onto it is a data
+  migration.
+- **Not for production**: a single instance, no replication and one replica
+  (anything else is refused at render), no TLS, no backups — the PVC is the only copy.
+- NetworkPolicy and egress behave as for Valkey. **OpenShift**: the subchart
+  drops its fixed UID/GID/fsGroup itself when it detects the
+  `route.openshift.io` API (or with `postgres.targetPlatform: openshift`), so
+  `restricted-v2` assigns them.
+
 ## The two-Secret contract
 
 **1. Env Secret** (`secrets.existingSecret`) — applied with `envFrom` to every
@@ -116,7 +152,7 @@ container. Keys are plain env-var names from
 | Key | Required |
 |---|---|
 | `DJANGO_SECRET_KEY` | yes |
-| `DATABASE_URL` | yes |
+| `DATABASE_URL` | yes, unless `postgres.enabled` |
 | `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | yes, unless `valkey.enabled` — refused with the bundled Valkey on (see [Bundled Valkey](#bundled-valkey-valkey)) |
 | `OIDC_RP_CLIENT_ID`*, `OIDC_RP_CLIENT_SECRET` | yes — the secret may instead come through an `extraEnv` `secretKeyRef` ([OIDC provider](#oidc-provider-oidc)) |
 | `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` | if SMTP needs auth |
@@ -207,7 +243,20 @@ What the values alone don't tell:
 - **`PROMETHEUS_MULTIPROC_DIR` is set on web only** — putting it on the
   worker corrupts the worker's single-process exporter.
 - **Migrations are a `pre-install,pre-upgrade` hook Job** (not an
-  initContainer): exactly one run per release operation. The hook
+  initContainer running them): exactly one run per release operation. When
+  the release itself creates the database (`postgres.enabled`), it does not
+  exist at pre-install: the install (and an upgrade that enables it)
+  then creates the Job as a plain release resource, not a post-install
+  hook — `helm install --wait` only runs those once the pods are ready,
+  which would deadlock. The Deployments then roll alongside the Job: if it
+  fails, the new pods wait in `wait-for-migrations` while the old web and
+  worker pods keep serving, but beat (`Recreate`) stays down until the
+  migrations pass. That Job is named after the
+  release revision (`<fullname>-migrate-<revision>`): a retried install or
+  upgrade gets a fresh Job instead of the failed one back (a finished Job
+  never runs again, and its pod template is immutable). The app pods hold
+  in a `wait-for-migrations` initContainer (`manage.py migrate --check`) until
+  the schema is there, so nothing runs on an unmigrated database. The hook
   Job runs before any release resource exists, so it has its own
   ServiceAccount (`<fullname>-migrate`, a hook too, same
   `serviceAccount.annotations`, deleted once the Job succeeds) rather than
@@ -288,8 +337,8 @@ bundled rules and dashboards.
 **Logs**: `logging.grafanaCollect.enabled` labels the app pods (web, worker,
 beat, migrate) `logging.grafana.com/collect: "true"`, the label a Grafana log
 collector (Grafana Alloy, the k8s-monitoring chart) discovers pods by; the
-logs are JSON lines (`LOG_FORMAT=json`). The bundled Valkey takes the same
-label through its own `podLabels` if its logs should be shipped too.
+logs are JSON lines (`LOG_FORMAT=json`). The bundled subcharts take the same
+label through their own `podLabels` if their logs should be shipped too.
 
 **NetworkPolicy** (`networkPolicy.enabled`): web admits the ingress
 controller (`ingressControllerPeers`), the monitoring peers
@@ -308,7 +357,19 @@ migrations** — that's the other half of the backward-compatibility contract.
 **Install and upgrade with the helm CLI** (or a controller that runs Helm's
 own install/upgrade): the migrate Job, the render-time guards and the
 generated passwords rely on Helm hooks and `lookup`. Applying the output of
-`helm template` is not supported.
+`helm template` is not supported: every render then looks like an install,
+so with `postgres.enabled` the migrate Job stays a plain
+Job, and Kubernetes refuses to change its pod template (immutable) on the
+next image bump.
+
+**One migrate Job at a time.** With `postgres.enabled`, the migrate Job of
+an install is a plain Job that keeps running after a `helm install` or
+`helm upgrade` that timed out. Running the command again while it still has
+an active pod is refused at render ("migrate Job … of this release is still
+running"): a second Job would apply the same migrations concurrently. Wait
+for it (`kubectl wait --for=condition=complete job/<name>`), or delete it
+when it cannot finish (a database that never became ready), then run the
+command again.
 
 ## Chart development
 
@@ -317,7 +378,19 @@ mise run helm-deps                              # vendor subcharts from Chart.lo
 mise run helm-lint && mise run helm-validate   # lint + kubeconform, all ci/ fixtures
 mise run helm-template                          # render the okd fixture
 mise run helm-docs                              # regenerate this README (helm-docs)
+mise run chart-e2e                              # install test on a throwaway kind cluster (CI: chart-e2e.yml)
 ```
+
+`chart-e2e` (`dev/chart_e2e.sh`, `ci/install-values.yaml`) installs the chart
+for real on kind — bundled PostgreSQL and Valkey, NetworkPolicies on — then
+runs `helm test`, checks `/readyz`, and `/metrics` by pod IP and by web Service
+name, from inside a web pod, checks that a pod outside the allowed peers is blocked while an allowed
+one gets through, and upgrades; then installs it again in a second namespace
+on an external PostgreSQL, where the migrations run as a pre-install hook.
+It catches what rendering cannot: server-side apply rejections, hook
+ordering, probes, NetworkPolicies, migrations. CI runs it in
+`.github/workflows/chart-e2e.yml` (it builds the image, so it needs the
+`dhi.io` credentials).
 
 **This README is generated**: edit `README.md.gotmpl` (prose) or the `# --`
 comments of `values.yaml` (the [Values](#values) table), then run
@@ -445,7 +518,7 @@ subchart bumps (review-only).
 | secrets.files.githubAppPrivateKey | string | `""` | GitHub App private key (PEM), for `files.create`. |
 | secrets.files.mountPath | string | `"/etc/advisoryhub/keys"` | Mount path of the key files in web and worker. |
 | secrets.files.defaultMode | int | `0440` | File mode — `0440`, not `0400`: Secret-volume files are root-owned and the arbitrary runtime UID reads them through the fsGroup (ssh's key-permission check only applies to keys the caller owns). |
-| extraEnv | list | `[]` | Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name (the env map's, the bundled Valkey's URLs/credentials), keeping its position; a reference to that name in its value (`HOME: $(HOME)/custom`) resolves to the replaced value. |
+| extraEnv | list | `[]` | Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name (the env map's, the bundled subcharts' URLs/credentials), keeping its position; a reference to that name in its value (`HOME: $(HOME)/custom`) resolves to the replaced value. |
 | extraEnvFrom | list | `[]` | Extra `envFrom` sources for every container, e.g. `[{secretRef: {name: another-secret}}]`. |
 | valkey.enabled | bool | `false` | Deploy the bundled Valkey ([official `valkey` chart](https://github.com/valkey-io/valkey-helm/tree/main/valkey), a single standalone instance) and wire the broker, results and cache URLs into web, worker and beat. `false` (the default): the three URLs come from the env Secret (external Valkey/Redis with `noeviction`). Refused while the env Secret still holds those URLs: remove them to switch a release to the bundled Valkey. The chart refuses replication, Sentinel, HAProxy and TLS (the app speaks plain `redis://` to one endpoint — use an external Valkey for those). |
 | valkey.auth.enabled | bool | `true` | Required by this chart (refused when `false`). |
@@ -458,6 +531,13 @@ subchart bumps (review-only).
 | valkey.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"50m","memory":"128Mi"}}` | Valkey resources (`maxmemory` must stay below the limit). |
 | valkey.serviceAccount.create | bool | `true` | Valkey's own ServiceAccount, whose token is not mounted (the subchart's `serviceAccount.automount: false`) — otherwise it runs as the namespace's `default` one. Valkey never talks to the Kubernetes API. |
 | valkey.metrics.enabled | bool | `false` | `redis_exporter` sidecar (port 9121). Requires `networkPolicy.enabled` (refused otherwise): its `/scrape?target=` endpoint authenticates to any target with the Valkey password, so only `networkPolicy.monitoringPeers` may reach it. |
+| postgres.enabled | bool | `false` | DEV/EVAL ONLY — deploy a PostgreSQL ([cloudpirates `postgres` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres)) and wire `DATABASE_URL`. Single instance, no TLS, no backups; production keeps PostgreSQL external. |
+| postgres.customUser.name | string | `"advisoryhub"` | Application role — required by this chart (a superuser is never subject to row-level security, INV-CONF-2). Its password is generated into `<release>-postgres-custom-user-credentials` and kept across upgrades, or set `postgres.customUser.existingSecret` (keys `CUSTOM_USER`, `CUSTOM_DB`, `CUSTOM_PASSWORD`; URL-safe password). |
+| postgres.customUser.database | string | `"advisoryhub"` | Database owned by the application role. |
+| postgres.persistence.enabled | bool | `true` | Persist the data — the PVC is the only copy. |
+| postgres.persistence.size | string | `"8Gi"` | Volume size. |
+| postgres.resources | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | PostgreSQL resources. |
+| postgres.podSecurityContext | object | `{"seccompProfile":{"type":"RuntimeDefault"}}` | Merged into the subchart's (fsGroup/UID 999); dropped by the subchart itself on OpenShift, where it detects the `route.openshift.io` API (or with `postgres.targetPlatform: openshift`). |
 | web.replicaCount | int | `2` | web (gunicorn) replicas. |
 | web.gunicornWorkers | int | `4` | gunicorn workers per pod (`WEB_CONCURRENCY`). |
 | web.resources | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"250m","memory":"512Mi"}}` | web resources. |
@@ -518,7 +598,8 @@ subchart bumps (review-only).
 | beat.extraEnv | list | `[]` | Extra env for beat only — wins over `extraEnv` and the chart's variables of the same name. |
 | beat.extraVolumes | list | `[]` | Extra volumes for beat. |
 | beat.extraVolumeMounts | list | `[]` | Extra volume mounts for beat. |
-| migrate.enabled | bool | `true` | Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies. |
+| migrate.enabled | bool | `true` | Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) and it does not exist yet — on the install and on an upgrade that enables it: the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies. |
+| migrate.waitForMigrations | bool | `true` | Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once. Each check is bounded (30 to 120 s); the init container gives up after `migrate.activeDeadlineSeconds` + 5 min and the kubelet restarts it. |
 | migrate.backoffLimit | int | `1` | Job `backoffLimit`. |
 | migrate.activeDeadlineSeconds | int | `600` | Job `activeDeadlineSeconds`. |
 | migrate.resources | object | `{}` | migrate Job resources. |
@@ -549,9 +630,9 @@ subchart bumps (review-only).
 | metrics.grafanaDashboards.labels | object | `{}` | Dashboard ConfigMap labels. |
 | metrics.grafanaDashboards.annotations | object | `{}` | Dashboard ConfigMap annotations. |
 | metrics.grafanaDashboards.datasourceUid | string | `"prometheus"` | Datasource uid the dashboards' `advisoryhub-prometheus` is rewritten to (empty keeps it). |
-| networkPolicy.enabled | bool | `false` | Ingress NetworkPolicies (router → web, monitoring → metrics, beat closed, bundled Valkey reachable only from this release's pods). |
+| networkPolicy.enabled | bool | `false` | Ingress NetworkPolicies (router → web, monitoring → metrics, beat closed, bundled Valkey/PostgreSQL reachable only from this release's pods). |
 | networkPolicy.ingressControllerPeers | list | `[{"namespaceSelector":{"matchLabels":{"policy-group.network.openshift.io/ingress":""}}},{"namespaceSelector":{"matchLabels":{"network.openshift.io/policy-group":"ingress"}}}]` | Peers allowed to reach web:8000. The defaults cover the OpenShift router on OVN and SDN; on vanilla Kubernetes use your ingress controller's namespace selector. |
 | networkPolicy.monitoringPeers | list | `[{"namespaceSelector":{"matchLabels":{"network.openshift.io/policy-group":"monitoring"}}}]` | Peers allowed to scrape metrics (web:8000, worker:9808). The default selects OpenShift's monitoring namespaces — `openshift-monitoring` and `openshift-user-workload-monitoring`, the one that scrapes the ServiceMonitors of application namespaces — which both carry `network.openshift.io/policy-group: monitoring`; on vanilla Kubernetes, select your Prometheus' namespace. |
-| networkPolicy.egress | list | `[]` | Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, an external Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. The rule to the bundled Valkey is appended automatically. |
+| networkPolicy.egress | list | `[]` | Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, an external Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. The rules to the bundled Valkey/PostgreSQL are appended automatically. |
 | tests.enabled | bool | `true` | `helm test` pod curling `/healthz` through the web Service. |
 | tests.image | string | `"curlimages/curl:8.8.0"` | Test pod image. |

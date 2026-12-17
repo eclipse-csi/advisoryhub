@@ -4,7 +4,8 @@ own variables, then extraEnv, then the workload's <workload>.extraEnv (the
 most specific wins) — and passed through advisoryhub.dedupeEnv. Server-side
 apply (Helm 4's default) rejects a container env listing a name twice, which
 any overlap would otherwise produce (e.g. extraEnv LOG_FORMAT against the
-migrate Job's inlined env map).
+migrate Job's inlined env map, or extraEnv DATABASE_URL against the bundled
+PostgreSQL's).
 */}}
 
 {{/*
@@ -127,6 +128,7 @@ the closing parenthesis ("." and "-" are valid in a variable name). */ -}}
     fieldRef:
       fieldPath: status.podIP
 {{ include "advisoryhub.valkeyEnv" . }}
+{{ include "advisoryhub.postgresEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
@@ -144,6 +146,7 @@ the closing parenthesis ("." and "-" are valid in a variable name). */ -}}
 - name: PROMETHEUS_WORKER_METRICS_PORT
   value: {{ ternary (.Values.metrics.workerPort | toString) "0" .Values.metrics.enabled | quote }}
 {{ include "advisoryhub.valkeyEnv" . }}
+{{ include "advisoryhub.postgresEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
@@ -156,11 +159,93 @@ the closing parenthesis ("." and "-" are valid in a variable name). */ -}}
 - name: HOME
   value: /tmp
 {{ include "advisoryhub.valkeyEnv" . }}
+{{ include "advisoryhub.postgresEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
 {{- with .Values.beat.extraEnv }}
 {{ toYaml . }}
+{{- end }}
+{{- end }}
+
+{{/*
+initContainers of web/worker/beat (migrate.enabled + migrate.waitForMigrations):
+hold the pod until `manage.py migrate --check` passes. When the release itself
+creates the database (postgres.enabled) — on
+install, or on an upgrade that enables it — the migrate Job runs alongside
+the Deployments (templates/job-migrate.yaml): without this,
+beat fires its periodic tasks and web serves on a schema-less database
+("relation … does not exist"; /readyz's SELECT 1 does not notice). Otherwise
+the pre-install/pre-upgrade Job has already run and the check passes at once.
+Same image and env as the workload, with /tmp and the workload's
+extraVolumeMounts; python
+rather than a shell loop (the image has none), and no command so that the image
+ENTRYPOINT registers the arbitrary UID first. Each check is bounded (the time
+left, between 30 and 120 s); gives up after migrate.activeDeadlineSeconds +
+5 min with a pointer to the Job (the kubelet then restarts it). Pass (dict "ctx" $ "workload" "web").
+*/}}
+{{- define "advisoryhub.waitForMigrations" -}}
+{{- $ctx := .ctx -}}
+{{- $w := index $ctx.Values .workload -}}
+{{- if and $ctx.Values.migrate.enabled $ctx.Values.migrate.waitForMigrations }}
+initContainers:
+  - name: wait-for-migrations
+    image: {{ include "advisoryhub.image" $ctx }}
+    imagePullPolicy: {{ $ctx.Values.image.pullPolicy }}
+    args:
+      - python
+      - -c
+      - |
+        import subprocess, sys, time
+        deadline = time.monotonic() + {{ add $ctx.Values.migrate.activeDeadlineSeconds 300 }}
+        while True:
+            # Each check is bounded: a stalled database connection must not
+            # hold the pod past the deadline (an init container has no
+            # liveness probe), the kubelet restarts it once it gives up. At
+            # least 30 s, so that even the last check outlives Django's
+            # start-up and reports the real cause, not a timeout.
+            budget = min(120.0, max(30.0, deadline - time.monotonic()))
+            try:
+                r = subprocess.run([sys.executable, "manage.py", "migrate", "--check"],
+                                   capture_output=True, text=True, timeout=budget)
+                if r.returncode == 0:
+                    break
+                # Last stderr line: empty while migrations are merely pending,
+                # the error otherwise (database unreachable, broken settings, ...).
+                last = (r.stderr.strip().splitlines() or ["migrations pending"])[-1][:300]
+            except subprocess.TimeoutExpired:
+                last = "manage.py migrate --check did not answer within %ds (database unreachable?)" % budget
+            if time.monotonic() > deadline:
+                sys.exit("migrations still not applied: " + last + " — kubectl -n {{ $ctx.Release.Namespace }} logs --tail=100 -l app.kubernetes.io/instance={{ $ctx.Release.Name }},app.kubernetes.io/component=migrate")
+            print("waiting for the migrations (migrate Job): " + last, flush=True)
+            time.sleep(5)
+        print("migrations applied", flush=True)
+    securityContext:
+      {{- include "advisoryhub.containerSecurityContext" $ctx | nindent 6 }}
+    envFrom:
+      {{- include "advisoryhub.envFrom" $ctx | nindent 6 }}
+    {{- /* The workload's env minus PROMETHEUS_MULTIPROC_DIR: its emptyDir is
+    not mounted here (prometheus_client would fail on the missing directory),
+    and mounting it would leave this process's metric files behind for
+    gunicorn to aggregate. */}}
+    {{- $env := list }}
+    {{- range include "advisoryhub.dedupeEnv" (include (printf "advisoryhub.%s.env" .workload) $ctx) | fromYamlArray }}
+    {{- if ne .name "PROMETHEUS_MULTIPROC_DIR" }}
+    {{- $env = append $env . }}
+    {{- end }}
+    {{- end }}
+    env:
+      {{- toYaml $env | nindent 6 }}
+    resources:
+      {{- toYaml $w.resources | nindent 6 }}
+    {{- /* The workload's extraVolumeMounts too: its env may point at files
+    there, e.g. a DATABASE_URL with sslrootcert=/etc/db-ca/ca.crt. */}}
+    volumeMounts:
+      - name: tmp
+        mountPath: /tmp
+      {{- with $w.extraVolumeMounts }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
 {{- end }}
 {{- end }}
 
@@ -177,6 +262,7 @@ doesn't exist at pre-install.
 - name: {{ $key }}
   value: {{ $value | quote }}
 {{- end }}
+{{ include "advisoryhub.postgresEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}

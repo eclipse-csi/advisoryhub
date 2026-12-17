@@ -8,8 +8,10 @@
 #   - Valkey (broker/results/cache) is EXTERNAL by default (the three URLs in
 #     the env Secret, maxmemory-policy noeviction); valkey.enabled=true bundles
 #     the official `valkey` chart (valkey-io/valkey-helm, see `valkey:` below).
+#   - PostgreSQL — the only stateful store — is EXTERNAL by default
+#     (DATABASE_URL in the env Secret); postgres.enabled=true bundles the
+#     cloudpirates `postgres` subchart for dev/eval (see `postgres:` below).
 # External prerequisites (this chart deploys NONE of them):
-#   - PostgreSQL (DATABASE_URL in the env Secret) — the only stateful store
 #   - an OIDC provider (confidential client)
 #   - an SMTP relay (notifications)
 #   - the publication Git repository (SSH key or token)
@@ -325,7 +327,7 @@ secrets:
     # @default -- `0440`
     defaultMode: 0440
 
-# -- Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name (the env map's, the bundled Valkey's URLs/credentials), keeping its position; a reference to that name in its value (`HOME: $(HOME)/custom`) resolves to the replaced value.
+# -- Extra environment for every container (web, worker, beat, migrate) — full `EnvVar` entries, `valueFrom` included. An entry replaces the chart's variable of the same name (the env map's, the bundled subcharts' URLs/credentials), keeping its position; a reference to that name in its value (`HOME: $(HOME)/custom`) resolves to the replaced value.
 extraEnv: []
 # -- Extra `envFrom` sources for every container, e.g. `[{secretRef: {name: another-secret}}]`.
 extraEnvFrom: []
@@ -387,6 +389,48 @@ valkey:
   metrics:
     # -- `redis_exporter` sidecar (port 9121). Requires `networkPolicy.enabled` (refused otherwise): its `/scrape?target=` endpoint authenticates to any target with the Valkey password, so only `networkPolicy.monitoringPeers` may reach it.
     enabled: false
+
+# ===========================================================================
+# Bundled PostgreSQL (cloudpirates/postgres subchart) — DEV/EVAL ONLY
+# ===========================================================================
+# Off by default: production points DATABASE_URL (env Secret) at a
+# real, backed-up PostgreSQL. Every key below is a value of the subchart.
+#
+# When enabled, web/worker/beat/migrate get DATABASE_URL as container `env`
+# (it wins over the env Secret), connecting as customUser: a non-superuser
+# role created at initdb that owns its database — so FORCE ROW LEVEL
+# SECURITY applies (INV-CONF-2) and the trusted pg_trgm extension can be
+# created by the migrations. User, password and database are read from the
+# subchart's customUser Secret ($(…) expansion). The database does not exist
+# at pre-install, so the install creates the migrate Job with the release: it
+# waits for PostgreSQL to accept connections, and the app pods wait for the
+# migrations.
+# Enable it at install time — switching an existing release to it is a data
+# migration.
+postgres:
+  # -- DEV/EVAL ONLY — deploy a PostgreSQL ([cloudpirates `postgres` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/postgres)) and wire `DATABASE_URL`. Single instance, no TLS, no backups; production keeps PostgreSQL external.
+  enabled: false
+  customUser:
+    # -- Application role — required by this chart (a superuser is never subject to row-level security, INV-CONF-2). Its password is generated into `<release>-postgres-custom-user-credentials` and kept across upgrades, or set `postgres.customUser.existingSecret` (keys `CUSTOM_USER`, `CUSTOM_DB`, `CUSTOM_PASSWORD`; URL-safe password).
+    name: advisoryhub
+    # -- Database owned by the application role.
+    database: advisoryhub
+  persistence:
+    # -- Persist the data — the PVC is the only copy.
+    enabled: true
+    # -- Volume size.
+    size: 8Gi
+  # -- PostgreSQL resources.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  # -- Merged into the subchart's (fsGroup/UID 999); dropped by the subchart itself on OpenShift, where it detects the `route.openshift.io` API (or with `postgres.targetPlatform: openshift`).
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
 
 # ===========================================================================
 # Workloads
@@ -559,8 +603,10 @@ beat:
   extraVolumeMounts: []
 
 migrate:
-  # -- Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies.
+  # -- Run the migrations as a Job — a `pre-install,pre-upgrade` Helm hook, except when the release creates the database (`postgres.enabled`) and it does not exist yet — on the install and on an upgrade that enables it: the Job is then a plain release resource, `<fullname>-migrate-<revision>`, the app pods wait for. Migrations must stay backward-compatible one release back: old pods serve while the new schema applies.
   enabled: true
+  # -- Hold web, worker and beat in an init container until the schema is migrated (`manage.py migrate` in check mode) — needed when the migrate Job runs alongside the pods (a plain release resource, see `migrate.enabled`); otherwise it passes at once. Each check is bounded (30 to 120 s); the init container gives up after `migrate.activeDeadlineSeconds` + 5 min and the kubelet restarts it.
+  waitForMigrations: true
   # -- Job `backoffLimit`.
   backoffLimit: 1
   # -- Job `activeDeadlineSeconds`.
@@ -650,7 +696,7 @@ metrics:
 # NetworkPolicy
 # ===========================================================================
 networkPolicy:
-  # -- Ingress NetworkPolicies (router → web, monitoring → metrics, beat closed, bundled Valkey reachable only from this release's pods).
+  # -- Ingress NetworkPolicies (router → web, monitoring → metrics, beat closed, bundled Valkey/PostgreSQL reachable only from this release's pods).
   enabled: false
   # -- Peers allowed to reach web:8000. The defaults cover the OpenShift router on OVN and SDN; on vanilla Kubernetes use your ingress controller's namespace selector.
   ingressControllerPeers:
@@ -665,7 +711,7 @@ networkPolicy:
     - namespaceSelector:
         matchLabels:
           network.openshift.io/policy-group: monitoring
-  # -- Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, an external Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. The rule to the bundled Valkey is appended automatically.
+  # -- Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, an external Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. The rules to the bundled Valkey/PostgreSQL are appended automatically.
   egress: []
 
 tests:

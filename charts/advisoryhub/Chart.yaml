@@ -4,7 +4,8 @@ description: >-
   AdvisoryHub — security advisory authoring, review and publication for
   Eclipse Foundation projects. Deploys the web (gunicorn), Celery worker and
   Celery beat processes from a single image, plus an optional bundled Valkey
-  (broker, results, cache); PostgreSQL is an external prerequisite.
+  (broker, results, cache) and, for dev/eval, PostgreSQL — production points
+  at an external PostgreSQL.
 type: application
 # Chart version — bump on any chart change.
 version: 0.1.0
@@ -37,3 +38,10 @@ dependencies:
     version: 1.1.0
     repository: https://valkey.io/valkey-helm/
     condition: valkey.enabled
+  # Dev/eval database (off by default — production uses an external
+  # PostgreSQL through DATABASE_URL). The app connects as a non-superuser
+  # role owning its database (advisoryhub.postgresEnv), so RLS is enforced.
+  - name: postgres
+    version: 0.22.1
+    repository: oci://registry-1.docker.io/cloudpirates
+    condition: postgres.enabled

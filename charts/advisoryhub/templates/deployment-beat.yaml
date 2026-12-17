@@ -40,6 +40,7 @@ spec:
       securityContext:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
       terminationGracePeriodSeconds: {{ .Values.beat.terminationGracePeriodSeconds }}
+      {{- include "advisoryhub.waitForMigrations" (dict "ctx" . "workload" "beat") | nindent 6 }}
       containers:
         - name: beat
           image: {{ include "advisoryhub.image" . }}

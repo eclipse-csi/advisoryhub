@@ -348,6 +348,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
+        "waitForMigrations": { "type": "boolean" },
         "backoffLimit": { "type": "integer", "minimum": 0 },
         "activeDeadlineSeconds": { "type": "integer", "minimum": 1 },
         "resources": { "type": "object" }
@@ -454,6 +455,13 @@
     },
     "valkey": {
       "description": "Official valkey-io/valkey subchart values — validated by the subchart's own schema; the settings the app depends on are enforced at render time (advisoryhub.validate).",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "postgres": {
+      "description": "cloudpirates/postgres subchart values (dev/eval) — validated by the subchart's own schema; the settings the app depends on are enforced at render time (advisoryhub.validate).",
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean" }

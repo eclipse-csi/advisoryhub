@@ -44,12 +44,26 @@ Bundled Valkey (broker, results, cache): {{ include "advisoryhub.valkey.host" . 
 {{ include "advisoryhub.valkey.secretName" . }} (key {{ include "advisoryhub.valkey.passwordKey" . }}).
 {{- end }}
 
+{{- if .Values.postgres.enabled }}
+
+Bundled PostgreSQL (DEV/EVAL — production uses an external, backed-up
+PostgreSQL): {{ include "advisoryhub.postgres.host" . }}:{{ include "advisoryhub.postgres.port" . }}
+— the app connects as the non-superuser role from Secret
+{{ include "advisoryhub.postgres.userSecretName" . }}.
+{{- end }}
+
 {{- if .Values.migrate.enabled }}
+{{- if include "advisoryhub.migrate.withRelease" . }}
+
+Migrations ran as a Job created with the release (the app pods waited for
+it); the Job is kept until the next upgrade. Its logs:
+{{- else }}
 
 Migrations run as a {{ ternary "pre-install" "pre-upgrade" .Release.IsInstall }} hook Job, deleted with its logs once it
 succeeds. A failed one is kept until the next attempt replaces it; its logs:
+{{- end }}
 
-  kubectl -n {{ .Release.Namespace }} logs job/{{ include "advisoryhub.fullname" . }}-migrate
+  kubectl -n {{ .Release.Namespace }} logs job/{{ include "advisoryhub.migrate.jobName" . }}
 {{- end }}
 
 Verify health:

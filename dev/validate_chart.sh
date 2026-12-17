@@ -23,7 +23,7 @@ else
   args+=(-schema-location "$CRD_SCHEMAS")
 fi
 
-for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml; do
+for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml ci/install-values.yaml; do
   echo "=== kubeconform: ${values} ==="
   rendered=$(helm template advisoryhub "$CHART" -f "$CHART/${values}")
   kubeconform "${args[@]}" <<<"$rendered"
@@ -39,10 +39,11 @@ done
 
 # advisoryhub.dedupeEnv orders the env by its $(VAR) references as Kubernetes
 # reads them: a name may hold "." or "-", and "$$(VAR)" is an escaped literal,
-# not a reference (it must not be taken for a cycle with AFTER-ME).
+# not a reference (it must not be taken for a cycle with AFTER-ME). The init
+# container carries the same env: each name is kept once.
 echo "=== env order: dotted, hyphenated and escaped references ==="
 env_order=$(helm template advisoryhub "$CHART" -f "$CHART/ci/minimal-values.yaml" \
-  --show-only templates/deployment-beat.yaml -f - <<'EOF' | sed -n 's/^ *- name: \([A-Z.-]*\)$/\1/p' | tr '\n' ' '
+  --show-only templates/deployment-beat.yaml -f - <<'EOF' | sed -n 's/^ *- name: \([A-Z.-]*\)$/\1/p' | awk '!seen[$0]++' | tr '\n' ' '
 extraEnv:
   - { name: HOME, value: "$(ROOT.DIR)/home" }
   - { name: ROOT.DIR, value: /srv }
@@ -62,7 +63,7 @@ echo "ordered as expected"
 # place, each override in turn; "$$(HOME)" stays an escaped literal.
 echo "=== env override: a reference to the replaced variable keeps its value ==="
 env_home=$(helm template advisoryhub "$CHART" -f "$CHART/ci/minimal-values.yaml" \
-  --show-only templates/deployment-beat.yaml -f - <<'EOF' | grep -A1 -- '- name: HOME$' | tr -s ' \n' ' '
+  --show-only templates/deployment-beat.yaml -f - <<'EOF' | grep -m1 -A1 -- '- name: HOME$' | tr -s ' \n' ' '
 extraEnv:
   - { name: HOME, value: "$(HOME)/custom:$$(HOME)" }
 beat:
@@ -75,6 +76,23 @@ if [[ "$env_home" != ' - name: HOME value: /tmp/custom:$$(HOME)/beat ' ]]; then
   exit 1
 fi
 echo "resolved as expected"
+
+# The bundled PostgreSQL is a single instance: without replication, a second
+# replica would be an independent database behind the same Service, and zero
+# replicas leave no database.
+for replicas in 0 2; do
+  echo "=== refused: bundled PostgreSQL with ${replicas} replicas ==="
+  if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/install-values.yaml" --set "postgres.replicaCount=${replicas}" 2>&1); then
+    echo "ERROR: postgres.replicaCount=${replicas} rendered" >&2
+    exit 1
+  elif ! grep -qF 'postgres.replicaCount must be 1' <<<"$out"; then
+    echo "ERROR: the render failed for another reason:" >&2
+    echo "$out" >&2
+    exit 1
+  fi
+  echo "refused as expected"
+done
+
 # The app refuses to boot with OIDC_TRUST_EMAIL and OIDC_REQUIRE_EMAIL_VERIFIED
 # both True (INV-OIDC-6): the chart must fail the render instead, for that reason.
 echo "=== refused: oidc.trustEmail with oidc.requireEmailVerified ==="
@@ -125,7 +143,7 @@ reaper_refused "a similarity reaper threshold of 3150 s with the openai provider
 valkey_refused() {
   local name="$1" expected="$2" values="$3" out
   echo "=== refused: bundled Valkey with ${name} ==="
-  if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml" -f - <<<"$values" 2>&1); then
+  if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/install-values.yaml" -f - <<<"$values" 2>&1); then
     echo "ERROR: bundled Valkey with ${name} rendered" >&2
     exit 1
   elif ! grep -qF "$expected" <<<"$out"; then

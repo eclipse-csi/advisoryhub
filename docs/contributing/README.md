@@ -78,7 +78,7 @@ mise run migrate && mise run seed
 `mise tasks` lists them all (`test`, `lint`, `fix`, `typecheck`, `ty`,
 `check`, `build`, `reset`, `docs-build`, `docs-serve`, …). mise is a convenience wrapper only: dev-tool versions live in
 `uv.lock`, the Python version in `.python-version`, the bootstrap/chart/release
-binaries (`uv`, `prek`, `helm`, `kubeconform`, `helm-docs`, `git-cliff`, `trivy`) are exact-pinned
+binaries (`uv`, `prek`, `helm`, `kubeconform`, `kind`, `helm-docs`, `git-cliff`, `trivy`) are exact-pinned
 in `mise.toml`, and CI runs these same tasks —
 the raw `uv` / `docker compose` commands above stay canonical.
 
@@ -156,7 +156,7 @@ from its pinned hash.
 Updates are automated by a **scoped, self-hosted Renovate** workflow
 (`.github/workflows/renovate.yml`) that tracks those `.VERSION` files plus the
 `mise.toml` `[tools]` pins and the Helm chart's subcharts (the bundled Valkey
-in `charts/advisoryhub/Chart.yaml` + `Chart.lock`) — Dependabot still owns Python/Actions/Docker/compose, so
+and PostgreSQL in `charts/advisoryhub/Chart.yaml` + `Chart.lock`) — Dependabot still owns Python/Actions/Docker/compose, so
 the two never collide. On a new upstream release Renovate bumps the version and, for a
 `.VERSION` bump, runs `dev/update_vendored_assets.py` (`mise run update-vendor`) to
 re-download, rehash, and re-apply the OSV `ECL-` patch, then opens a PR.

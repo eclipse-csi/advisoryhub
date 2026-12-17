@@ -37,6 +37,7 @@ spec:
         {{- include "advisoryhub.podSecurityContext" . | nindent 8 }}
       # Celery warm shutdown: SIGTERM lets in-flight publication pushes finish.
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      {{- include "advisoryhub.waitForMigrations" (dict "ctx" . "workload" "worker") | nindent 6 }}
       containers:
         - name: worker
           image: {{ include "advisoryhub.image" . }}

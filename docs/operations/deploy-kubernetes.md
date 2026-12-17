@@ -6,8 +6,8 @@ application processes — web (gunicorn), Celery worker, Celery beat — from th
 single published image, plus the migration hook, exposure, probes, and the
 optional observability wiring. **It can deploy Valkey** (Celery broker,
 results, cache — the official `valkey` chart, off by default, see
-§2.1).
-PostgreSQL, the OIDC provider, SMTP and the publication Git
+§2.1); a bundled PostgreSQL exists for dev/eval only (§2.2).
+In production PostgreSQL, the OIDC provider, SMTP and the publication Git
 repository are external prerequisites (see the
 [operations README §2](./README.md#2-prerequisites)).
 
@@ -23,7 +23,8 @@ is the end-to-end walkthrough.
 
 You need, reachable **from inside the cluster**:
 
-- PostgreSQL (capture a `DATABASE_URL`);
+- PostgreSQL (capture a `DATABASE_URL`) — unless you bundle one for
+  dev/eval (`postgres.enabled`, §2.2);
 - a Valkey/Redis with `--maxmemory-policy noeviction` (three logical DBs:
   broker `/0`, results `/1`, cache `/2`) — unless you bundle one
   (`valkey.enabled`, §2.1);
@@ -136,6 +137,17 @@ Valkey runs under its own ServiceAccount, without a token
 The chart is installed and upgraded with the helm CLI: applying the output
 of `helm template` is not supported (chart README, *Upgrades & rollback*).
 
+### 2.2 PostgreSQL: external or bundled (dev/eval)
+
+Production keeps PostgreSQL external (`DATABASE_URL`; harden it per
+[running-in-production.md §7](./running-in-production.md#7-database-hardening-checklist)).
+For dev/eval, `postgres.enabled: true` bundles the cloudpirates `postgres`
+chart and wires `DATABASE_URL` into every container itself — connecting as
+a **non-superuser role that owns its database** (`postgres.customUser`,
+`advisoryhub` by default), so row-level security applies exactly as in
+production. It is a single, unreplicated, unbacked-up instance: never
+production data.
+
 ---
 
 ## 3. Install on OKD
@@ -238,7 +250,17 @@ TLS-redirect at the edge is the ingress controller's job; the app's
    while migrations run, so **migrations must stay backward-compatible one
    release back**; destructive schema changes need a two-release dance. The
    Job gets no Valkey URLs — at pre-install the bundled Valkey does not exist
-   yet, and migrations need neither broker nor cache.
+   yet, and migrations need neither broker nor cache. When the release itself
+   creates the database (`postgres.enabled`), it does not exist at
+   pre-install: the install (and an upgrade that enables it)
+   creates the Job **with the release** instead (a plain resource), and it
+   waits for PostgreSQL to accept connections. Web, worker and beat wait
+   for the schema in their `wait-for-migrations` initContainer
+   (`manage.py migrate --check`, each check bounded, given up after
+   `migrate.activeDeadlineSeconds` + 5 min for the kubelet to retry), so beat
+   cannot fire a task at an empty database; `helm install --wait` converges once the Job is done. (A
+   post-install hook would deadlock under `--wait`, which only runs it once
+   the pods are ready.)
 2. Deployments roll: web (RollingUpdate, `maxUnavailable: 0`), worker
    (RollingUpdate, 120 s warm shutdown for in-flight publications), beat
    (singleton, Recreate). The bundled Valkey Deployment comes up alongside
@@ -265,7 +287,13 @@ The migration logs are in
 `kubectl -n advisoryhub logs --tail=100 -l app.kubernetes.io/instance=advisoryhub,app.kubernetes.io/component=migrate`
 (`--tail`, as with a selector `kubectl logs` shows only the last 10 lines)
 while the Job exists: Helm deletes the hook Job (`advisoryhub-migrate`), with
-its logs, once it succeeds, and keeps a failed one until the next attempt.
+its logs, once it succeeds, and keeps a failed one until the next attempt;
+the Job created with the release (bundled PostgreSQL,
+`advisoryhub-migrate-<revision>`) stays until the next upgrade. It keeps
+running after a `helm install` or `helm upgrade` that timed out: Helm refuses
+to run the command again while it still has an active pod, since a second
+Job would apply the same migrations concurrently — wait for it, or delete it
+if it cannot finish.
 
 First-run only: complete the
 [production bootstrap](./installation.md#2-production-first-run-bootstrap) —
@@ -368,13 +396,13 @@ k8s-monitoring) that discovers pods by that label.
 
 `networkPolicy.enabled=true` adds ingress-only policies (router → web :8000,
 monitoring → metrics, beat fully closed,
-bundled Valkey reachable only from the release's pods). Egress stays open by default —
+bundled Valkey and PostgreSQL reachable only from the release's pods). Egress stays open by default —
 restrict it with `networkPolicy.egress` to the endpoints the deployment
 actually uses: an external PostgreSQL, an external Valkey, the OIDC provider,
 the SMTP relay, the publication Git remote, DNS, plus — when the optional
 features are enabled — the GitHub API (GHSA), the Eclipse API (roster sync),
-and the LLM provider (similarity; worker egress). The rule to the bundled
-Valkey is appended automatically.
+and the LLM provider (similarity; worker egress). The rules to the bundled
+Valkey and PostgreSQL are appended automatically.
 
 ## 8. Chart development
 
@@ -386,10 +414,19 @@ mise run helm-validate        # render + kubeconform (Route schema vendored
                               #   in dev/kubeconform-schemas/); -- -i offline
 mise run verify-chart-assets  # chart copies of rules/dashboards match dev/observability/
 mise run helm-docs            # regenerate the chart README (helm-docs)
+mise run chart-e2e            # install test on a throwaway kind cluster
 ```
 
 CI runs the same tasks (`helm` job in `.github/workflows/ci.yml`), and
-`helm-docs-check`.
+`helm-docs-check`. `.github/workflows/chart-e2e.yml` runs
+`chart-e2e` on chart, image and settings changes: the chart installed for
+real on kind (`ci/install-values.yaml` — bundled PostgreSQL and Valkey,
+NetworkPolicies on), `helm test`, `/readyz` and `/metrics` (by pod IP and by
+web Service name) from a web pod, a pod outside the allowed peers blocked while an allowed one gets
+through, then `helm upgrade`, and a fresh install on an external PostgreSQL
+(migrations as a pre-install hook). It
+builds the image, so it needs the `dhi.io` credentials (`DOCKER_HUB_*`, as
+`release-image.yml`).
 
 The chart's `README.md` is generated by
 [helm-docs](https://github.com/norwoodj/helm-docs), as in

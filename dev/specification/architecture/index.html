@@ -3926,7 +3926,10 @@ types.</p>
 so a deploy that leaves it on the development default fails to boot),
 <code>DJANGO_TIME_ZONE</code>, <code>DATABASE_URL</code>,
 <code>CACHE_URL</code> (optional — falls back to LocMem), <code>LOG_FORMAT</code>
-(<code>json</code>/<code>plain</code>), <code>LOG_LEVEL</code>, <code>CSRF_TRUSTED_ORIGINS</code>.</p>
+(<code>json</code>/<code>plain</code>), <code>LOG_LEVEL</code>, <code>CSRF_TRUSTED_ORIGINS</code>, <code>POD_IP</code> (this pod's
+IP, from the downward API on Kubernetes, appended to <code>ALLOWED_HOSTS</code> so
+Prometheus can scrape <code>/metrics</code> by pod IP — the public-host list alone answers
+it with a 400 <code>DisallowedHost</code>).</p>
 <p><strong>Reverse proxy / edge TLS.</strong> <code>USE_X_FORWARDED_PROTO</code> (default False —
 trust the edge's <code>X-Forwarded-Proto</code> so <code>request.is_secure()</code> works
 behind TLS termination) and <code>TRUSTED_PROXY_COUNT</code> (default 0 — number

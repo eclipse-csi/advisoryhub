@@ -1740,6 +1740,11 @@ What <code>prod.py</code> changes is detailed in
 <td><strong>Required.</strong> Comma-separated hostnames, e.g. <code>advisoryhub.example.org</code>.</td>
 </tr>
 <tr>
+<td><code>POD_IP</code></td>
+<td><em>(empty)</em></td>
+<td>This pod's IP, appended to <code>ALLOWED_HOSTS</code> so Prometheus can scrape <code>/metrics</code> by pod IP (otherwise a 400 <code>DisallowedHost</code>). On Kubernetes, set it from the downward API (<code>status.podIP</code>); leave it unset elsewhere.</td>
+</tr>
+<tr>
 <td><code>DJANGO_TIME_ZONE</code></td>
 <td><code>UTC</code></td>
 <td>Keep <code>UTC</code>.</td>

@@ -77,7 +77,7 @@ containerSecurityContext:
 # Django / app-wide configuration (non-secret; rendered into the ConfigMap)
 # ===========================================================================
 django:
-  # -- Hostnames the app serves (`DJANGO_ALLOWED_HOSTS`). Override only if you know why — decoupling them from the exposure produces opaque CSRF 403s.
+  # -- Hostnames the app serves (`DJANGO_ALLOWED_HOSTS`, to which the chart adds the web Service's in-cluster names for a Prometheus scraping the Service). Override only if you know why — decoupling them from the exposure produces opaque CSRF 403s.
   # @default -- derived from `route.host` / `ingress.hosts`
   allowedHosts: []
   # -- CSRF origins (`CSRF_TRUSTED_ORIGINS`).
@@ -590,12 +590,12 @@ networkPolicy:
     - namespaceSelector:
         matchLabels:
           network.openshift.io/policy-group: ingress
-  # -- Peers allowed to scrape metrics (web:8000, worker:9808). The default selects the `openshift-monitoring` namespace; on vanilla Kubernetes, select your Prometheus' namespace.
+  # -- Peers allowed to scrape metrics (web:8000, worker:9808). The default selects OpenShift's monitoring namespaces — `openshift-monitoring` and `openshift-user-workload-monitoring`, the one that scrapes the ServiceMonitors of application namespaces — which both carry `network.openshift.io/policy-group: monitoring`; on vanilla Kubernetes, select your Prometheus' namespace.
   monitoringPeers:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: openshift-monitoring
-  # -- Raw egress rules; non-empty adds `Egress` to the app policies — left open by default: the app needs PostgreSQL, Valkey, OIDC, SMTP, the publication remote and (optionally) the GitHub/Eclipse APIs.
+          network.openshift.io/policy-group: monitoring
+  # -- Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs.
   egress: []
 
 tests:

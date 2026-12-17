@@ -290,7 +290,7 @@ def test_allowed_hosts_with_pod_ip():
 def test_metrics_scrape_by_pod_ip(client):
     """Prometheus scrapes web /metrics by pod IP (Host: <pod-ip>:8000). With only
     the public hosts allowed that is a 400 DisallowedHost; with the pod IP that
-    given as POD_IP, it is served."""
+    the chart passes as POD_IP, it is served."""
     from config.settings.base import _allowed_hosts_with_pod_ip
 
     public = ["advisoryhub.example.org"]

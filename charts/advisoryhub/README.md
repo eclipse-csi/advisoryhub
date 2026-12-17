@@ -142,7 +142,7 @@ What the values alone don't tell:
 |---|---|---|
 | Exposure | `route.enabled` (edge TLS, Redirect) | `ingress.enabled` |
 | UID/fsGroup | leave `null` (SCC assigns; image accepts any UID in group 0) | set `runAsUser`/`runAsGroup`/`fsGroup` |
-| NetworkPolicy peers | defaults match OVN + SDN router and `openshift-monitoring` | replace `networkPolicy.*Peers` with your controller's namespace selectors |
+| NetworkPolicy peers | defaults match the OVN + SDN router and both monitoring namespaces (`network.openshift.io/policy-group: monitoring`: platform and user-workload Prometheus) | replace `networkPolicy.*Peers` with your controller's and Prometheus' namespace selectors |
 
 `containerSecurityContext.readOnlyRootFilesystem: true` is the default and
 works: writes go to the `/tmp` emptyDirs (and the web metrics emptyDir), and
@@ -160,6 +160,34 @@ The ServiceMonitors pin `job=advisoryhub-web|worker` because the
 bundled rules/dashboards (`files/`, byte-copies of `dev/observability/`
 guarded by `dev/check_chart_assets.sh`) select on those job names. Dashboard
 datasource uid is rewritten to `metrics.grafanaDashboards.datasourceUid`.
+
+**Scraping without the prometheus-operator.** Scrape every pod, not the
+Service: discover them with `kubernetes_sd_configs` (role `endpoints`), keeping
+the `http` port of the `<release>-web` Service and the `metrics` port of
+`<release>-worker-metrics` — the scrape config
+is in [`docs/operations/deploy-kubernetes.md` §7](../../docs/operations/deploy-kubernetes.md#7-monitoring).
+Prometheus then needs `list`/`watch` on the namespace's endpoints, services and
+pods. Such a scrape sends `Host: <pod-ip>:8000`, which the public
+`DJANGO_ALLOWED_HOSTS` would reject with a 400: the chart passes each web pod
+its own IP (`POD_IP`, downward API), which the app appends to `ALLOWED_HOSTS`.
+
+A `static_configs` target on the Service (`<release>-web.<namespace>:8000`)
+needs no permission and is accepted too: the chart adds the web Service's
+in-cluster names (`<svc>`, `<svc>.<namespace>`, `<svc>.<namespace>.svc`,
+and `<svc>.<namespace>.svc.cluster.local`, on the default cluster domain only)
+to `DJANGO_ALLOWED_HOSTS` whenever it sets that list. But the Service sends each scrape to one pod, under a single
+`instance`: with more than one web replica (`web.replicaCount` is 2) the series
+jump from pod to pod, counters seem to reset, and `rate()`, the bundled alerts
+and the dashboards go wrong. Keep it for a single replica, workers included.
+Either way, name the jobs `advisoryhub-web` and `advisoryhub-worker` to use the
+bundled rules and dashboards.
+
+**NetworkPolicy** (`networkPolicy.enabled`): web admits the ingress
+controller (`ingressControllerPeers`), the monitoring peers
+(`monitoringPeers`) and the `helm test` pod;
+the worker only the monitoring peers. An empty peer list admits nobody — a
+rule is rendered only for a non-empty list, since `from: []` would admit
+every source.
 
 ## Upgrades & rollback
 
@@ -204,7 +232,7 @@ with a `# --` comment (`# @default --` when the default is computed,
 | containerSecurityContext.allowPrivilegeEscalation | bool | `false` | Forbid privilege escalation. |
 | containerSecurityContext.capabilities | object | `{"drop":["ALL"]}` | Linux capabilities (all dropped). |
 | containerSecurityContext.readOnlyRootFilesystem | bool | `true` | Read-only root filesystem. The image supports it: writes go to the `/tmp` and metrics emptyDirs, and the entrypoint registers the arbitrary UID through nss_wrapper in `/tmp`. |
-| django.allowedHosts | list | derived from `route.host` / `ingress.hosts` | Hostnames the app serves (`DJANGO_ALLOWED_HOSTS`). Override only if you know why — decoupling them from the exposure produces opaque CSRF 403s. |
+| django.allowedHosts | list | derived from `route.host` / `ingress.hosts` | Hostnames the app serves (`DJANGO_ALLOWED_HOSTS`, to which the chart adds the web Service's in-cluster names for a Prometheus scraping the Service). Override only if you know why — decoupling them from the exposure produces opaque CSRF 403s. |
 | django.csrfTrustedOrigins | list | `https://<host>` for each derived host | CSRF origins (`CSRF_TRUSTED_ORIGINS`). |
 | django.baseUrl | string | `https://<primary host>` | Absolute-URL base for links in notification emails (`ADVISORYHUB_BASE_URL`). |
 | django.timeZone | string | `"UTC"` | `DJANGO_TIME_ZONE`. |
@@ -388,7 +416,7 @@ with a `# --` comment (`# @default --` when the default is computed,
 | metrics.grafanaDashboards.datasourceUid | string | `"prometheus"` | Datasource uid the dashboards' `advisoryhub-prometheus` is rewritten to (empty keeps it). |
 | networkPolicy.enabled | bool | `false` | Ingress NetworkPolicies (router → web, monitoring → metrics, beat closed). |
 | networkPolicy.ingressControllerPeers | list | `[{"namespaceSelector":{"matchLabels":{"policy-group.network.openshift.io/ingress":""}}},{"namespaceSelector":{"matchLabels":{"network.openshift.io/policy-group":"ingress"}}}]` | Peers allowed to reach web:8000. The defaults cover the OpenShift router on OVN and SDN; on vanilla Kubernetes use your ingress controller's namespace selector. |
-| networkPolicy.monitoringPeers | list | `[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"openshift-monitoring"}}}]` | Peers allowed to scrape metrics (web:8000, worker:9808). The default selects the `openshift-monitoring` namespace; on vanilla Kubernetes, select your Prometheus' namespace. |
-| networkPolicy.egress | list | `[]` | Raw egress rules; non-empty adds `Egress` to the app policies — left open by default: the app needs PostgreSQL, Valkey, OIDC, SMTP, the publication remote and (optionally) the GitHub/Eclipse APIs. |
+| networkPolicy.monitoringPeers | list | `[{"namespaceSelector":{"matchLabels":{"network.openshift.io/policy-group":"monitoring"}}}]` | Peers allowed to scrape metrics (web:8000, worker:9808). The default selects OpenShift's monitoring namespaces — `openshift-monitoring` and `openshift-user-workload-monitoring`, the one that scrapes the ServiceMonitors of application namespaces — which both carry `network.openshift.io/policy-group: monitoring`; on vanilla Kubernetes, select your Prometheus' namespace. |
+| networkPolicy.egress | list | `[]` | Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. |
 | tests.enabled | bool | `true` | `helm test` pod curling `/healthz` through the web Service. |
 | tests.image | string | `"curlimages/curl:8.8.0"` | Test pod image. |

@@ -6,6 +6,11 @@ route:
   enabled: true
   host: advisoryhub.apps.okd.example.org
 
+# Production pins the release's cosign-signed digest (release notes); a
+# placeholder here, to render the repository:tag@digest reference.
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
 secrets:
   existingSecret: advisoryhub-env
   files:

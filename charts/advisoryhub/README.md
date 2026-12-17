@@ -118,15 +118,27 @@ What the values alone don't tell:
 
 - **beat is a hardcoded singleton** (`replicas: 1`, `Recreate`, no values
   knob): two beats double-fire every periodic task.
+- **web pods are spread across nodes** by default (`web.spreadAcrossNodes`:
+  a soft `kubernetes.io/hostname` topology spread, `ScheduleAnyway` — it
+  never blocks scheduling, so a single-node dev cluster is fine). It is a
+  preference, not a guarantee: it makes losing every replica with one node
+  less likely, but short capacity or a node selector can still put them all
+  on one node. The PDB keeps one available during drains. Set
+  `web.topologySpreadConstraints` to replace it (e.g. `DoNotSchedule` for a
+  hard spread, or to spread across zones).
 - **`--pool=threads` on the worker is fixed**: it's what lets one
   per-pod exporter see every task thread's metrics; scale with
   `worker.concurrency` and `worker.replicaCount`.
 - **`PROMETHEUS_MULTIPROC_DIR` is set on web only** — putting it on the
   worker corrupts the worker's single-process exporter.
 - **Migrations are a `pre-install,pre-upgrade` hook Job** (not an
-  initContainer): exactly one run per release operation. Old pods serve while
-  it runs ⇒ migrations must be backward-compatible one release back;
-  destructive changes need a two-release dance.
+  initContainer): exactly one run per release operation. The hook
+  Job runs before any release resource exists, so it has its own
+  ServiceAccount (`<fullname>-migrate`, a hook too, same
+  `serviceAccount.annotations`, deleted once the Job succeeds) rather than
+  the pods' one. Old pods
+  serve while it runs ⇒ migrations must be backward-compatible one release
+  back; destructive changes need a two-release dance.
 - **Public `/metrics` is blackholed** (`exposure.blockMetrics`): the app
   serves `/metrics` unauthenticated on its only port, so the Route/Ingress
   send that path to an endpoint-less Service (503). In-cluster scrapes use
@@ -150,6 +162,22 @@ the image's entrypoint registers the arbitrary UID through nss_wrapper
 (`/tmp/passwd` + `LD_PRELOAD`; `/etc/passwd` is never touched). The chart
 deliberately leaves `command:` unset on every pod so that entrypoint always
 runs — override commands via `args:` only.
+
+## Image: tag, or tag + digest
+
+The pods run `image.repository:image.tag` (the tag defaults to the chart's
+`appVersion`). For production, also set `image.digest` — the release notes
+list the image as `ghcr.io/eclipse-csi/advisoryhub:X.Y.Z@sha256:…`, the
+digest cosign signed. The pods then pull `repository:tag@digest`: the
+digest is what the runtime fetches (immutable — a re-pushed tag cannot
+change what runs), the tag stays in the reference so the version remains
+readable in `kubectl get pods -o wide`, events and dashboards.
+
+```sh
+cosign verify ghcr.io/eclipse-csi/advisoryhub@sha256:… \
+  --certificate-identity-regexp 'https://github.com/eclipse-csi/advisoryhub/\.github/workflows/release-image\.yml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 ## Observability toggles
 
@@ -181,6 +209,11 @@ jump from pod to pod, counters seem to reset, and `rate()`, the bundled alerts
 and the dashboards go wrong. Keep it for a single replica, workers included.
 Either way, name the jobs `advisoryhub-web` and `advisoryhub-worker` to use the
 bundled rules and dashboards.
+
+**Logs**: `logging.grafanaCollect.enabled` labels the app pods (web, worker,
+beat, migrate) `logging.grafana.com/collect: "true"`, the label a Grafana log
+collector (Grafana Alloy, the k8s-monitoring chart) discovers pods by; the
+logs are JSON lines (`LOG_FORMAT=json`).
 
 **NetworkPolicy** (`networkPolicy.enabled`): web admits the ingress
 controller (`ingressControllerPeers`), the monitoring peers
@@ -217,11 +250,13 @@ with a `# --` comment (`# @default --` when the default is computed,
 |-----|------|---------|-------------|
 | image.repository | string | `"ghcr.io/eclipse-csi/advisoryhub"` | AdvisoryHub image — web, worker, beat and the migrate Job all run it. |
 | image.tag | string | the chart `appVersion` | Image tag. |
+| image.digest | string | `""` | Image digest (`sha256:…`). When set the pods pull `repository:tag@digest` — the immutable, cosign-signed image of the release (its digest is in the release notes) — while the tag keeps the version readable. Empty: `repository:tag`. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
+| logging.grafanaCollect.enabled | bool | `false` | Label the app pods (web, worker, beat, migrate) `logging.grafana.com/collect: "true"`, the label a Grafana log collector (Grafana Alloy, k8s-monitoring) discovers pods by. |
 | imagePullSecrets | list | `[]` | Pull secrets — needed for ghcr.io images of a private repository, e.g. `[{name: ghcr-pull}]`. |
 | nameOverride | string | `""` | Override the chart name in resource names. |
 | fullnameOverride | string | `""` | Override the resource-name prefix (the release fullname). |
-| serviceAccount.create | bool | `true` | Create the ServiceAccount the pods run as. |
+| serviceAccount.create | bool | `true` | Create the pods' ServiceAccount. The migrate Job, when a pre-install/pre-upgrade hook, then gets its own: `<fullname>-migrate`, a hook created just before it with the same annotations and deleted once it succeeds — the pods' one does not exist yet at pre-install. |
 | serviceAccount.name | string | the release fullname | ServiceAccount name. |
 | serviceAccount.annotations | object | `{}` | ServiceAccount annotations. |
 | podSecurityContext.runAsNonRoot | bool | `true` | Refuse to run a container as root. |
@@ -345,7 +380,8 @@ with a `# --` comment (`# @default --` when the default is computed,
 | web.nodeSelector | object | `{}` | web nodeSelector. |
 | web.tolerations | list | `[]` | web tolerations. |
 | web.affinity | object | `{}` | web affinity. |
-| web.topologySpreadConstraints | list | `[]` | web topologySpreadConstraints. |
+| web.spreadAcrossNodes | bool | `true` | Soft-spread the web pods across nodes (`kubernetes.io/hostname`, `ScheduleAnyway` — never blocks scheduling, so a preference, not a guarantee) when `web.topologySpreadConstraints` is empty. |
+| web.topologySpreadConstraints | list | `[]` | web topologySpreadConstraints — replaces the `spreadAcrossNodes` default (e.g. to also spread across zones). |
 | web.priorityClassName | string | `""` | web priorityClassName. |
 | web.extraEnv | list | `[]` | Extra env for web only — wins over `extraEnv` and the chart's variables of the same name. |
 | web.extraVolumes | list | `[]` | Extra volumes for web. |

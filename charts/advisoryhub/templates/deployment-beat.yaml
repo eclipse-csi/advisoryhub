@@ -20,6 +20,9 @@ spec:
     metadata:
       labels:
         {{- include "advisoryhub.selectorLabels" (dict "ctx" . "component" "beat") | nindent 8 }}
+        {{- with include "advisoryhub.logCollectLabels" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- with .Values.beat.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

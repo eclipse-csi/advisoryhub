@@ -1,13 +1,15 @@
 {{ .Chart.Name }} {{ .Chart.AppVersion }} deployed as release {{ .Release.Name }}.
 
 {{- $host := include "advisoryhub.primaryHost" . }}
+{{- /* django.baseUrl is the URL users actually reach (e.g. a non-443 port in front of the exposure). */}}
+{{- $base := trimSuffix "/" .Values.django.baseUrl }}
 
 {{- if and .Values.route.enabled .Values.route.host }}
 
-URL: https://{{ .Values.route.host }}/  (OpenShift Route, {{ .Values.route.tls.termination }} TLS)
+URL: {{ default (printf "https://%s" .Values.route.host) $base }}/  (OpenShift Route, {{ .Values.route.tls.termination }} TLS)
 {{- else if and .Values.ingress.enabled .Values.ingress.hosts }}
 
-URL: https://{{ (first .Values.ingress.hosts).host }}/  (Ingress)
+URL: {{ default (printf "https://%s" (first .Values.ingress.hosts).host) $base }}/  (Ingress)
 {{- else }}
 
 No Route or Ingress is enabled — reach the app with a port-forward:
@@ -36,7 +38,8 @@ cluster — fine for dev/eval, use secrets.existingSecret in production.
 
 {{- if .Values.migrate.enabled }}
 
-Migrations ran as a pre-install/pre-upgrade hook Job. Inspect the last run:
+Migrations run as a {{ ternary "pre-install" "pre-upgrade" .Release.IsInstall }} hook Job, deleted with its logs once it
+succeeds. A failed one is kept until the next attempt replaces it; its logs:
 
   kubectl -n {{ .Release.Namespace }} logs job/{{ include "advisoryhub.fullname" . }}-migrate
 {{- end }}

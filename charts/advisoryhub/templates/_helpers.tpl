@@ -48,8 +48,28 @@ app.kubernetes.io/instance: {{ .ctx.Release.Name }}
 app.kubernetes.io/component: {{ .component }}
 {{- end }}
 
+{{/*
+Image reference: repository:tag, plus @digest when image.digest is set — the
+digest is what the runtime pulls (immutable, the one the release signs), the
+tag stays in the reference so the version remains readable.
+*/}}
 {{- define "advisoryhub.image" -}}
-{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) }}
+{{- $ref := printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- with .Values.image.digest -}}
+{{- $ref = printf "%s@%s" $ref . -}}
+{{- end -}}
+{{- $ref -}}
+{{- end }}
+
+{{/*
+Pod label opting the app pods in to Grafana log collection
+(logging.grafanaCollect.enabled): log collectors such as Grafana Alloy /
+k8s-monitoring discover pods by it.
+*/}}
+{{- define "advisoryhub.logCollectLabels" -}}
+{{- if .Values.logging.grafanaCollect.enabled -}}
+logging.grafana.com/collect: "true"
+{{- end -}}
 {{- end }}
 
 {{- define "advisoryhub.serviceAccountName" -}}

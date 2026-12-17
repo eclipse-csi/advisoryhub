@@ -155,11 +155,14 @@ from its pinned hash.
 
 Updates are automated by a **scoped, self-hosted Renovate** workflow
 (`.github/workflows/renovate.yml`) that tracks those `.VERSION` files plus the
-`mise.toml` `[tools]` pins — Dependabot still owns Python/Actions/Docker/compose, so
+`mise.toml` `[tools]` pins and the Helm chart's subcharts (the bundled Valkey
+in `charts/advisoryhub/Chart.yaml` + `Chart.lock`) — Dependabot still owns Python/Actions/Docker/compose, so
 the two never collide. On a new upstream release Renovate bumps the version and, for a
 `.VERSION` bump, runs `dev/update_vendored_assets.py` (`mise run update-vendor`) to
 re-download, rehash, and re-apply the OSV `ECL-` patch, then opens a PR.
-mise-toolchain bumps arrive as one grouped, review-only PR.
+mise-toolchain bumps arrive as one grouped, review-only PR, and so do subchart bumps
+(CI lints, renders and kubeconform-validates them but runs none — read the subchart
+changelog before merging).
 
 **Auto-merge policy:** the JSON schemas are payload-validated by the publication test
 suite (plus the OSV ecosystem drift guard), so a breaking change fails CI — their PRs

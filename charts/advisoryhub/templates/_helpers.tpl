@@ -305,6 +305,85 @@ SENTRY_TRACES_SAMPLE_RATE: {{ .Values.sentry.tracesSampleRate | quote }}
 {{- end }}
 
 {{/*
+Bundled subchart (the official valkey chart).
+Names mirror the subchart's name / fullname / selectorLabels helpers so the
+URLs and NetworkPolicies reach its Service and pods. .Values.<chart> carries
+the subchart's defaults coalesced with our overrides. Pass (dict "ctx" $ "chart" "valkey").
+*/}}
+{{- define "advisoryhub.sub.name" -}}
+{{- $v := index .ctx.Values .chart -}}
+{{- default .chart $v.nameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end }}
+
+{{- define "advisoryhub.sub.fullname" -}}
+{{- $v := index .ctx.Values .chart -}}
+{{- if $v.fullnameOverride -}}
+{{- $v.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := include "advisoryhub.sub.name" . -}}
+{{- if contains $name .ctx.Release.Name -}}
+{{- .ctx.Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" .ctx.Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/* In-cluster DNS name of the subchart's Service — in the release namespace. */}}
+{{- define "advisoryhub.sub.host" -}}
+{{- $v := index .ctx.Values .chart -}}
+{{- printf "%s.%s.svc" (include "advisoryhub.sub.fullname" .) .ctx.Release.Namespace -}}
+{{- with $v.clusterDomain }}.{{ . }}{{ end -}}
+{{- end }}
+
+{{/* Labels selecting the subchart's pods (NetworkPolicies). */}}
+{{- define "advisoryhub.sub.selector" -}}
+app.kubernetes.io/name: {{ include "advisoryhub.sub.name" . }}
+app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+{{- end }}
+
+{{/* Container port of the subchart's pods (what NetworkPolicies match): the
+valkey chart listens on its service.port. */}}
+{{- define "advisoryhub.sub.targetPort" -}}
+{{- $v := index .ctx.Values .chart -}}
+{{- $v.service.port -}}
+{{- end }}
+
+{{- define "advisoryhub.valkey.host" -}}
+{{- include "advisoryhub.sub.host" (dict "ctx" . "chart" "valkey") -}}
+{{- end }}
+
+{{/* Service port (what the URLs dial). */}}
+{{- define "advisoryhub.valkey.port" -}}
+{{- .Values.valkey.service.port | default 6379 -}}
+{{- end }}
+
+{{/* Secret holding the password of the `default` ACL user the app connects
+as: valkey.auth.usersExistingSecret. Templated here in this chart's context,
+by the subchart in its own: only .Release.* gives the same name on both sides
+(an include of either chart's helpers does not). */}}
+{{- define "advisoryhub.valkey.secretName" -}}
+{{- tpl (toString .Values.valkey.auth.usersExistingSecret) . -}}
+{{- end }}
+
+{{/* Its key: aclUsers.default.passwordKey, else the user name (the
+subchart's rule). */}}
+{{- define "advisoryhub.valkey.passwordKey" -}}
+{{- dig "default" "passwordKey" "" (.Values.valkey.auth.aclUsers | default dict) | default "default" -}}
+{{- end }}
+
+{{/* The password Secret this chart generates (templates/valkey-password-secret.yaml)
+— valkey.auth.usersExistingSecret's default. */}}
+{{- define "advisoryhub.valkey.generatedSecretName" -}}
+{{- printf "%s-valkey-password" .Release.Name -}}
+{{- end }}
+
+{{/* Env vars the bundled Valkey provides to web/worker/beat (JSON list). */}}
+{{- define "advisoryhub.valkey.urlKeys" -}}
+{{- list "CELERY_BROKER_URL" "CELERY_RESULT_BACKEND" "CACHE_URL" | toJson -}}
+{{- end }}
+
+{{/*
 Render-time guards: refuse settings the app cannot work with. Included once,
 from configmap.yaml.
 */}}
@@ -330,6 +409,137 @@ schema. */ -}}
 {{- if le (int .Values.reaper.similarityCheck.runningAfterSeconds) (int $simWorst) -}}
 {{- fail (printf "reaper.similarityCheck.runningAfterSeconds (%d) must exceed %d s, the longest a similarity check can run with similarity.provider=%s and similarity.timeout=%d (%d x (10 + timeout) + %d): the reaper would fail a live check (INV-SIM-5)" (int .Values.reaper.similarityCheck.runningAfterSeconds) (int $simWorst) .Values.similarity.provider (int .Values.similarity.timeout) $simAttempts $simBackoff) -}}
 {{- end -}}
+{{- if .Values.valkey.enabled -}}
+{{- with .Values.valkey -}}
+{{- /* Valkey's own default is noeviction; a later directive overrides an
+earlier one, so every maxmemory-policy line of extraConfig must say so. */ -}}
+{{- range regexFindAll "(?mi)^[ \\t]*maxmemory-policy[ \\t]+\\S+" (toString .extraConfig) -1 -}}
+{{- $policy := regexReplaceAll "(?i)^[ \\t]*maxmemory-policy[ \\t]+" . "" | trimAll "\"'" | lower -}}
+{{- if ne $policy "noeviction" -}}
+{{- fail (printf "valkey.extraConfig sets maxmemory-policy %s: it must be noeviction — an eviction would silently drop Celery broker messages and rate-limit/maintenance keys (architecture.md §6.1)" $policy) -}}
+{{- end -}}
+{{- end -}}
+{{- /* Overriding extraConfig replaces the chart's default lines: without
+maxmemory (or with 0, no limit) a full Valkey is OOM-killed instead of
+rejecting writes. */ -}}
+{{- $maxmemory := regexFindAll "(?mi)^[ \\t]*maxmemory[ \\t]+\\S+" (toString .extraConfig) -1 -}}
+{{- if not $maxmemory -}}
+{{- fail "valkey.extraConfig must set maxmemory below the container memory limit (the chart's default: maxmemory 256mb): overriding extraConfig replaces its default lines, and without maxmemory a full Valkey is OOM-killed instead of rejecting writes" -}}
+{{- end -}}
+{{- if regexMatch "^0[a-z]*$" (regexReplaceAll "(?i)^[ \\t]*maxmemory[ \\t]+" (last $maxmemory) "" | trimAll "\"'" | lower) -}}
+{{- fail "valkey.extraConfig sets maxmemory 0 (no limit): set it below the container memory limit, so that a full Valkey rejects writes instead of being OOM-killed" -}}
+{{- end -}}
+{{- if not .auth.enabled -}}
+{{- fail "valkey.auth.enabled must be true: without AUTH any pod that can reach the broker can read and inject Celery tasks" -}}
+{{- end -}}
+{{- /* nopass lets a user in without a password: AUTH off in effect. */ -}}
+{{- range $user, $acl := (.auth.aclUsers | default dict) -}}
+{{- if regexMatch "(?i)(^|\\s)nopass(\\s|$)" (toString (dig "permissions" "" ($acl | default dict))) -}}
+{{- fail (printf "valkey.auth.aclUsers.%s.permissions grants nopass: that user would connect without a password, AUTH off in effect" $user) -}}
+{{- end -}}
+{{- end -}}
+{{- if regexMatch "(?i)(^|\\s)nopass(\\s|$)" (toString .auth.aclConfig) -}}
+{{- fail "valkey.auth.aclConfig grants nopass: that user would connect without a password, AUTH off in effect" -}}
+{{- end -}}
+{{- if not .auth.usersExistingSecret -}}
+{{- fail (printf "valkey.auth.usersExistingSecret must name the Secret holding the default user's password, which the app reads too: leave its default (%s, generated by this chart), or name your own Secret" (include "advisoryhub.valkey.generatedSecretName" $)) -}}
+{{- end -}}
+{{- if or .replica.enabled .sentinel.enabled .haproxy.enabled -}}
+{{- fail "valkey.replica, valkey.sentinel and valkey.haproxy are not supported: the app connects with plain redis:// URLs to one standalone endpoint — use valkey.enabled=false and an external Valkey for replication/Sentinel" -}}
+{{- end -}}
+{{- if .tls.enabled -}}
+{{- fail "valkey.tls.enabled is not wired by this chart (rediss:// + client certificates) — use valkey.enabled=false and put rediss:// URLs in the env Secret" -}}
+{{- end -}}
+{{- /* NetworkPolicies add up: the subchart's own policy would admit sources
+this chart's Valkey policy does not — every source to the exporter port, and
+with its default allowExternal every source to Valkey itself. */ -}}
+{{- if (.networkPolicy | default dict).enabled -}}
+{{- fail "valkey.networkPolicy.enabled is not supported: the subchart's NetworkPolicy would add to this chart's own (networkPolicy.enabled) and open the exporter port, hence the Valkey password, to every source — keep it false and use networkPolicy.* of this chart" -}}
+{{- end -}}
+{{- /* redis_exporter's multi-target endpoint (/scrape?target=<any host>)
+authenticates to the target it is given with the Valkey password: a pod able
+to reach the exporter could have that password sent to a server it controls.
+The NetworkPolicy admits only networkPolicy.monitoringPeers to it. */ -}}
+{{- if and .metrics.enabled (not $.Values.networkPolicy.enabled) -}}
+{{- fail "valkey.metrics.enabled needs networkPolicy.enabled: the exporter's /scrape?target= endpoint authenticates to any target with the Valkey password, so only networkPolicy.monitoringPeers may reach it" -}}
+{{- end -}}
+{{- /* The bundled Valkey's URLs are container env, which beats the env
+Secret's envFrom. An env Secret still carrying them — a release that used an
+external Valkey/Redis before the chart bundled one — would be switched
+silently: tasks queued on the old broker stranded, an empty cache, the
+maintenance flag lost. Refuse instead, judging the env Secret the pods will
+get: with secrets.create, secrets.values (the live Secret is a hook rewritten
+only after this render); with secrets.existingSecret, the key NAMES of the
+live Secret through `lookup` (helm CLI; empty under `helm template`, which
+is not supported for deploying). */ -}}
+{{- $envKeys := list -}}
+{{- $source := "" -}}
+{{- if $.Values.secrets.create -}}
+{{- $envKeys = keys ($.Values.secrets.values | default dict) -}}
+{{- $source = "secrets.values" -}}
+{{- else if $.Values.secrets.existingSecret -}}
+{{- with lookup "v1" "Secret" $.Release.Namespace $.Values.secrets.existingSecret -}}
+{{- $envKeys = keys (.data | default dict) -}}
+{{- end -}}
+{{- $source = printf "Secret %s (secrets.existingSecret)" $.Values.secrets.existingSecret -}}
+{{- end -}}
+{{- range $k := include "advisoryhub.valkey.urlKeys" $ | fromJsonArray -}}
+{{- if has $k $envKeys -}}
+{{- fail (printf "valkey.enabled would override %s from %s with the bundled Valkey's: set valkey.enabled=false to keep your own Valkey/Redis, or remove CELERY_BROKER_URL, CELERY_RESULT_BACKEND and CACHE_URL from %s to switch to the bundled one" $k $source $source) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Container env for the bundled Valkey (web, worker, beat — NOT the migrate
+hook: at pre-install the password Secret does not exist yet, and
+migrations need neither broker nor cache). The password stays in its Secret:
+Kubernetes expands $(VALKEY_PASSWORD) at container start, so neither the
+ConfigMap nor the pod spec carries it. Container env beats envFrom, so these
+win over the same keys in the env Secret.
+*/}}
+{{- define "advisoryhub.valkeyEnv" -}}
+{{- if .Values.valkey.enabled }}
+{{- $base := printf "redis://:$(VALKEY_PASSWORD)@%s:%v" (include "advisoryhub.valkey.host" .) (include "advisoryhub.valkey.port" .) -}}
+- name: VALKEY_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "advisoryhub.valkey.secretName" . }}
+      key: {{ include "advisoryhub.valkey.passwordKey" . }}
+- name: CELERY_BROKER_URL
+  value: {{ printf "%s/0" $base | quote }}
+- name: CELERY_RESULT_BACKEND
+  value: {{ printf "%s/1" $base | quote }}
+- name: CACHE_URL
+  value: {{ printf "%s/2" $base | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+Egress rules for the app NetworkPolicies: networkPolicy.egress, plus — when
+it is non-empty (Egress enforced) — a rule to each bundled subchart's pods,
+so restricting egress never silently cuts the broker off.
+*/}}
+{{- define "advisoryhub.networkPolicy.egress" -}}
+{{- with .Values.networkPolicy.egress -}}
+{{ toYaml . }}
+{{- end }}
+{{- if .Values.networkPolicy.egress }}
+{{- range $chart := list "valkey" }}
+{{- if (index $.Values $chart).enabled }}
+{{- $sub := dict "ctx" $ "chart" $chart }}
+- to:
+    - podSelector:
+        matchLabels:
+          {{- include "advisoryhub.sub.selector" $sub | nindent 10 }}
+  ports:
+    - port: {{ include "advisoryhub.sub.targetPort" $sub }}
+      protocol: TCP
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{/*

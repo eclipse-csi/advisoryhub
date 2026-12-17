@@ -48,9 +48,9 @@ spec:
         - port: 8000
           protocol: TCP
     {{- end }}
-  {{- with .Values.networkPolicy.egress }}
+  {{- if .Values.networkPolicy.egress }}
   egress:
-    {{- toYaml . | nindent 4 }}
+    {{- include "advisoryhub.networkPolicy.egress" . | nindent 4 }}
   {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -78,9 +78,9 @@ spec:
         - port: {{ .Values.metrics.workerPort }}
           protocol: TCP
     {{- end }}
-  {{- with .Values.networkPolicy.egress }}
+  {{- if .Values.networkPolicy.egress }}
   egress:
-    {{- toYaml . | nindent 4 }}
+    {{- include "advisoryhub.networkPolicy.egress" . | nindent 4 }}
   {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -100,8 +100,51 @@ spec:
     {{- end }}
   # No ingress rules: nothing connects to beat.
   ingress: []
-  {{- with .Values.networkPolicy.egress }}
+  {{- if .Values.networkPolicy.egress }}
   egress:
-    {{- toYaml . | nindent 4 }}
+    {{- include "advisoryhub.networkPolicy.egress" . | nindent 4 }}
   {{- end }}
+{{- range $chart := list "valkey" }}
+{{- $v := index $.Values $chart }}
+{{- if $v.enabled }}
+{{- $sub := dict "ctx" $ "chart" $chart }}
+---
+# Bundled {{ $chart }}: only this release's AdvisoryHub pods may reach it
+# (credentials are the second layer). Pods of the same subchart release are
+# allowed too, for its own probes/replication traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "advisoryhub.fullname" $ }}-{{ $chart }}
+  labels:
+    {{- include "advisoryhub.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "advisoryhub.sub.selector" $sub | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ include "advisoryhub.name" $ }}
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+        - podSelector:
+            matchLabels:
+              {{- include "advisoryhub.sub.selector" $sub | nindent 14 }}
+      ports:
+        - port: {{ include "advisoryhub.sub.targetPort" $sub }}
+          protocol: TCP
+    {{- $monitoring := $.Values.networkPolicy.monitoringPeers }}
+    {{- if and $v.metrics.enabled $monitoring }}
+    # Prometheus → the subchart's exporter sidecar.
+    - from:
+        {{- toYaml $monitoring | nindent 8 }}
+      ports:
+        - port: metrics
+          protocol: TCP
+    {{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

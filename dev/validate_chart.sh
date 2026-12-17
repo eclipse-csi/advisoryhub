@@ -5,8 +5,9 @@
 # validated against a vendored schema generated from openshift/api's CRD
 # (dev/kubeconform-schemas/). Pass -i (or set OFFLINE=1) to skip the remote
 # catalog when it is unreachable.
-# Also fails on a value rendered in scientific notation, and checks that a
-# combination the app refuses at startup fails the render (see below).
+# Also fails on a value rendered in scientific notation, checks that a
+# combination the app refuses at startup and a bundled-Valkey setting the app
+# cannot work with both fail the render (see below).
 # Run by CI's helm job and `mise run helm-validate`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -117,3 +118,48 @@ reaper_refused "the default similarity threshold with a 300 s LLM timeout" "must
 # The openai adapter may send each request twice (response_format fallback).
 reaper_refused "a similarity reaper threshold of 3150 s with the openai provider" "must exceed 3150 s" \
   --set similarity.provider=openai --set reaper.similarityCheck.runningAfterSeconds=3150
+
+# The bundled Valkey must keep what the app relies on (architecture.md §6.1):
+# noeviction, a maxmemory below the memory limit, a password for every user.
+# Each case is a values file (--set would mangle the newlines and quotes).
+valkey_refused() {
+  local name="$1" expected="$2" values="$3" out
+  echo "=== refused: bundled Valkey with ${name} ==="
+  if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/okd-values.yaml" -f - <<<"$values" 2>&1); then
+    echo "ERROR: bundled Valkey with ${name} rendered" >&2
+    exit 1
+  elif ! grep -qF "$expected" <<<"$out"; then
+    echo "ERROR: the render failed for another reason:" >&2
+    echo "$out" >&2
+    exit 1
+  fi
+  echo "refused as expected"
+}
+valkey_refused "maxmemory-policy allkeys-lru" "sets maxmemory-policy allkeys-lru" '
+valkey:
+  extraConfig: |
+    maxmemory 256mb
+    MAXMEMORY-POLICY "allkeys-lru"'
+valkey_refused "no maxmemory" "valkey.extraConfig must set maxmemory" '
+valkey:
+  extraConfig: |
+    appendonly yes'
+valkey_refused "maxmemory 0" "sets maxmemory 0" '
+valkey:
+  extraConfig: |
+    maxmemory 0
+    maxmemory-policy noeviction'
+valkey_refused "a nopass user" "permissions grants nopass" '
+valkey:
+  auth:
+    aclUsers:
+      default:
+        permissions: "nopass ~* &* +@all"'
+valkey_refused "nopass in aclConfig" "valkey.auth.aclConfig grants nopass" '
+valkey:
+  auth:
+    aclConfig: "user monitor on nopass +info"'
+valkey_refused "the subchart's NetworkPolicy" "valkey.networkPolicy.enabled is not supported" '
+valkey:
+  networkPolicy:
+    enabled: true'

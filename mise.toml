@@ -30,6 +30,8 @@ prek = "0.4.8" # fast Rust pre-commit (aqua:j178/prek); `mise run setup` wires g
 helm = "4.2.2"        # aqua:helm/helm
 # renovate: datasource=github-releases depName=yannh/kubeconform extractVersion=^v(?<version>.+)$
 kubeconform = "0.8.0" # aqua:yannh/kubeconform
+# renovate: datasource=github-releases depName=norwoodj/helm-docs extractVersion=^v(?<version>.+)$
+helm-docs = "1.15.0"  # aqua:norwoodj/helm-docs — chart README (`mise run helm-docs`)
 # Release toolchain (docs/contributing/releasing.md) — bootstrap binaries, same rationale.
 # renovate: datasource=github-releases depName=orhun/git-cliff extractVersion=^v(?<version>.+)$
 git-cliff = "2.13.1" # aqua:orhun/git-cliff — release notes from conventional commits
@@ -142,6 +144,26 @@ description = "helm template | kubeconform for every ci/ fixture (CRD schemas fr
 # Wrapped in a script: kubeconform's '{{.Group}}' schema-location placeholders
 # would otherwise be eaten by mise's own template engine.
 run = "bash dev/validate_chart.sh"
+
+[tasks.helm-docs]
+description = "Regenerate charts/*/README.md from README.md.gotmpl + the values.yaml `# --` comments (helm-docs; same invocation as eclipse-csi/helm-charts)"
+# --chart-to-generate per chart: helm-docs otherwise walks every chart under
+# the cwd and writes a default README into each one lacking a template.
+run = '''
+for chart in charts/*/; do
+  [ -f "${chart}README.md.gotmpl" ] || continue
+  echo "==> ${chart}README.md"
+  helm-docs --chart-to-generate "${chart%/}" --sort-values-order=file
+done
+'''
+
+[tasks.helm-docs-check]
+description = "Fail when a chart README.md differs from what helm-docs renders (CI gate) — fix with `mise run helm-docs` and commit"
+depends = ["helm-docs"]
+run = '''
+readmes=$(for chart in charts/*/; do [ -f "${chart}README.md.gotmpl" ] && printf '%sREADME.md ' "$chart"; done)
+git diff --exit-code -- $readmes || { echo "error: chart README out of date — run 'mise run helm-docs' and commit the result" >&2; exit 1; }
+'''
 
 [tasks.verify-chart-assets]
 description = "Chart copies of the observability assets match their dev/observability/ sources"

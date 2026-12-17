@@ -4,3 +4,5 @@
 *.tmp
 # CI render fixtures are repo tooling, not chart payload.
 ci/
+# helm-docs source of README.md — repo tooling, not chart payload.
+README.md.gotmpl

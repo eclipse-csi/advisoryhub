@@ -74,7 +74,7 @@ end-to-end setup. All endpoints come from your provider's discovery document.
 | Variable | Default | Notes |
 |---|---|---|
 | `OIDC_RP_CLIENT_ID` | *(empty)* | **Required.** Confidential-client id for this environment. |
-| `OIDC_RP_CLIENT_SECRET` | *(empty)* | **Secret. Required.** |
+| `OIDC_RP_CLIENT_SECRET` | *(empty)* | **Secret. Required.** The Helm chart generates and sets it (with the `OIDC_OP_*` endpoints) when its dev/eval Keycloak is enabled (`keycloak.enabled`). |
 | `OIDC_OP_AUTHORIZATION_ENDPOINT` | *(empty)* | **Required.** Browser-facing authorize URL. |
 | `OIDC_OP_TOKEN_ENDPOINT` | *(empty)* | **Required.** Server-to-server token exchange. |
 | `OIDC_OP_USER_ENDPOINT` | *(empty)* | **Required.** Userinfo endpoint. |

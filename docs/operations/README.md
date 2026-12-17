@@ -71,7 +71,9 @@ The full architecture, pipelines, and rationale are in
   [deploy-kubernetes.md §2.1](./deploy-kubernetes.md#21-valkey-bundled-or-external).
 - **An OIDC identity provider** (Kanidm, Keycloak, Okta, Entra, …) where you can
   register a confidential client and model the admin and per-project security-team
-  **groups**.
+  **groups**. The Helm chart can bundle a Keycloak for dev/eval only
+  (`keycloak.enabled`, see
+  [deploy-kubernetes.md §2.4](./deploy-kubernetes.md#24-oidc-provider-external-or-bundled-keycloak-deveval)).
 - **A Git repository** for publication output, reachable over SSH or HTTPS, with a
   deploy key or token that can push.
 - **An SMTP relay** for notification email (dev uses the console backend).

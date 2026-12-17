@@ -70,6 +70,7 @@
         "signAlgo": { "type": "string" },
         "groupClaim": { "type": "string" },
         "adminGroup": { "type": "string" },
+        "realm": { "type": "string" },
         "requireEmailVerified": { "type": "boolean" },
         "trustEmail": { "type": "boolean" },
         "usePkce": { "type": "boolean" },
@@ -462,6 +463,13 @@
     },
     "postgres": {
       "description": "cloudpirates/postgres subchart values (dev/eval) — validated by the subchart's own schema; the settings the app depends on are enforced at render time (advisoryhub.validate).",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "keycloak": {
+      "description": "cloudpirates/keycloak subchart values (dev/eval OIDC provider) — validated by the subchart's own schema; the settings the app depends on are enforced at render time (advisoryhub.validate).",
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean" }

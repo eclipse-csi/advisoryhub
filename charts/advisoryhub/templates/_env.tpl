@@ -129,6 +129,7 @@ the closing parenthesis ("." and "-" are valid in a variable name). */ -}}
       fieldPath: status.podIP
 {{ include "advisoryhub.valkeyEnv" . }}
 {{ include "advisoryhub.postgresEnv" . }}
+{{ include "advisoryhub.keycloakEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}

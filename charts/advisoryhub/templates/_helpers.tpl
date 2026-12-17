@@ -203,20 +203,20 @@ EMAIL_TIMEOUT: {{ .Values.email.timeout | int64 | quote }}
 {{- if .clientId }}
 OIDC_RP_CLIENT_ID: {{ .clientId | quote }}
 {{- end }}
-{{- if .authorizationEndpoint }}
-OIDC_OP_AUTHORIZATION_ENDPOINT: {{ .authorizationEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "authorizationEndpoint" "path" "auth" "public" true) }}
+OIDC_OP_AUTHORIZATION_ENDPOINT: {{ . | quote }}
 {{- end }}
-{{- if .tokenEndpoint }}
-OIDC_OP_TOKEN_ENDPOINT: {{ .tokenEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "tokenEndpoint" "path" "token") }}
+OIDC_OP_TOKEN_ENDPOINT: {{ . | quote }}
 {{- end }}
-{{- if .userEndpoint }}
-OIDC_OP_USER_ENDPOINT: {{ .userEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "userEndpoint" "path" "userinfo") }}
+OIDC_OP_USER_ENDPOINT: {{ . | quote }}
 {{- end }}
-{{- if .jwksEndpoint }}
-OIDC_OP_JWKS_ENDPOINT: {{ .jwksEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "jwksEndpoint" "path" "certs") }}
+OIDC_OP_JWKS_ENDPOINT: {{ . | quote }}
 {{- end }}
-{{- if .logoutEndpoint }}
-OIDC_OP_LOGOUT_ENDPOINT: {{ .logoutEndpoint | quote }}
+{{- with include "advisoryhub.oidc.endpoint" (dict "ctx" $ "key" "logoutEndpoint" "path" "logout" "public" true) }}
+OIDC_OP_LOGOUT_ENDPOINT: {{ . | quote }}
 {{- end }}
 OIDC_RP_SIGN_ALGO: {{ .signAlgo | quote }}
 OIDC_GROUP_CLAIM: {{ .groupClaim | quote }}
@@ -309,7 +309,7 @@ SENTRY_TRACES_SAMPLE_RATE: {{ .Values.sentry.tracesSampleRate | quote }}
 {{- end }}
 
 {{/*
-Bundled subcharts (the official valkey chart, cloudpirates postgres).
+Bundled subcharts (the official valkey chart, cloudpirates postgres / keycloak).
 Names mirror the subcharts' name / fullname / selectorLabels helpers (the same
 scheme in both families) so the URLs and NetworkPolicies reach their Services
 and pods. .Values.<chart> carries the subchart's defaults coalesced with our
@@ -349,11 +349,11 @@ app.kubernetes.io/instance: {{ .ctx.Release.Name }}
 {{- end }}
 
 {{/* Container port of the subchart's pods (what NetworkPolicies match): the
-cloudpirates chart's service.targetPort; the valkey chart
+cloudpirates charts' service.targetPort / httpTargetPort; the valkey chart
 listens on its service.port. */}}
 {{- define "advisoryhub.sub.targetPort" -}}
 {{- $v := index .ctx.Values .chart -}}
-{{- $v.service.targetPort | default $v.service.port -}}
+{{- $v.service.targetPort | default $v.service.httpTargetPort | default $v.service.port -}}
 {{- end }}
 
 {{- define "advisoryhub.valkey.host" -}}
@@ -477,6 +477,39 @@ with the resources the new revision no longer renders. At most 63 characters.
 {{- end }}
 
 {{/*
+OIDC client secret generated for the bundled Keycloak. Keycloak reads it
+through keycloak.extraEnvVars, whose default names the same Secret from the
+subchart side ('{{ include "keycloak.fullname" . }}-oidc-client').
+*/}}
+{{- define "advisoryhub.keycloak.clientSecretName" -}}
+{{- printf "%s-oidc-client" (include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "keycloak")) -}}
+{{- end }}
+
+{{/*
+One OIDC endpoint: oidc.<key> when set, else — with the bundled Keycloak —
+derived from realm oidc.realm: browser-facing endpoints (public) from
+keycloak.keycloak.hostname (the issuer), server-to-server ones from the
+in-cluster Service (Keycloak resolves its backchannel URLs dynamically).
+Pass (dict "ctx" $ "key" "tokenEndpoint" "path" "token" ["public" true]).
+*/}}
+{{- define "advisoryhub.oidc.endpoint" -}}
+{{- $set := index .ctx.Values.oidc .key -}}
+{{- if $set -}}
+{{- $set -}}
+{{- else if .ctx.Values.keycloak.enabled -}}
+{{- $kc := .ctx.Values.keycloak -}}
+{{- $base := "" -}}
+{{- if .public -}}
+{{- $base = tpl (toString $kc.keycloak.hostname) .ctx | trimSuffix "/" -}}
+{{- else -}}
+{{- $rel := trimSuffix "/" (toString (default "/" $kc.keycloak.httpRelativePath)) -}}
+{{- $base = printf "http://%s:%v%s" (include "advisoryhub.sub.host" (dict "ctx" .ctx "chart" "keycloak")) ($kc.service.httpPort | default 8080) $rel -}}
+{{- end -}}
+{{- printf "%s/realms/%s/protocol/openid-connect/%s" $base .ctx.Values.oidc.realm .path -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Render-time guards: refuse settings the app cannot work with. Included once,
 from configmap.yaml.
 */}}
@@ -484,7 +517,7 @@ from configmap.yaml.
 {{- /* The bundled services run in the release namespace: the app reads their
 Secrets there (secretKeyRef — a Secret cannot be referenced across
 namespaces), and the NetworkPolicies select their pods there. */ -}}
-{{- range $chart, $key := dict "postgres" "namespaceOverride" -}}
+{{- range $chart, $key := dict "postgres" "namespaceOverride" "keycloak" "namespaceOverride" -}}
 {{- $v := index $.Values $chart -}}
 {{- $override := index $v $key -}}
 {{- if and $v.enabled $override (ne (toString $override) $.Release.Namespace) -}}
@@ -625,6 +658,19 @@ with none there is no database at all (`default` would take 0 for unset). */ -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.keycloak.enabled -}}
+{{- with .Values.keycloak -}}
+{{- if not (regexMatch "^https?://" (tpl (toString .keycloak.hostname) $)) -}}
+{{- fail "keycloak.keycloak.hostname must be set to the bundled Keycloak's public URL as the browser reaches it, scheme included (e.g. https://keycloak.example.org): it is the token issuer and the base of the derived authorization/logout endpoints" -}}
+{{- end -}}
+{{- if not (and .realm.import (or .realm.configFile .realm.existingSecret)) -}}
+{{- fail "the bundled Keycloak needs its realm (re)imported at every start — set keycloak.realm.import: true and pass the realm JSON, e.g. --set-file keycloak.realm.configFile=dev/keycloak/realm.json (never shipped with the chart: it holds demo credentials)" -}}
+{{- end -}}
+{{- end -}}
+{{- if not .Values.oidc.realm -}}
+{{- fail "oidc.realm must name the bundled Keycloak's realm (the OIDC endpoints are derived from it)" -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.vault.enabled -}}
 {{- range $k := list "authPath" "role" "secretMount" "secretPath" -}}
 {{- if not (index $.Values.vault $k) -}}
@@ -708,16 +754,31 @@ database from the same Secret keys the subchart uses, expanded by Kubernetes.
 {{- end }}
 
 {{/*
+Container env for the bundled Keycloak (web only — the OIDC client is the web
+tier): the generated client secret, which wins over the env Secret's.
+*/}}
+{{- define "advisoryhub.keycloakEnv" -}}
+{{- if .Values.keycloak.enabled }}
+- name: OIDC_RP_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "advisoryhub.keycloak.clientSecretName" . }}
+      key: OIDC_RP_CLIENT_SECRET
+{{- end }}
+{{- end }}
+
+{{/*
 Egress rules for the app NetworkPolicies: networkPolicy.egress, plus — when
 it is non-empty (Egress enforced) — a rule to each bundled subchart's pods,
-so restricting egress never silently cuts the broker or database off.
+so restricting egress never silently cuts the broker, database or bundled
+Keycloak (OIDC backchannel) off.
 */}}
 {{- define "advisoryhub.networkPolicy.egress" -}}
 {{- with .Values.networkPolicy.egress -}}
 {{ toYaml . }}
 {{- end }}
 {{- if .Values.networkPolicy.egress }}
-{{- range $chart := list "valkey" "postgres" }}
+{{- range $chart := list "valkey" "postgres" "keycloak" }}
 {{- if (index $.Values $chart).enabled }}
 {{- $sub := dict "ctx" $ "chart" $chart }}
 - to:

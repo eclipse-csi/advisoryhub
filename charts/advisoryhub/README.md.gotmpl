@@ -4,7 +4,7 @@ Deploys AdvisoryHub — web (gunicorn), Celery worker, Celery beat — from the
 single image published at `ghcr.io/eclipse-csi/advisoryhub`, plus a migration
 hook Job, Route/Ingress exposure, probes, PDB/HPA, NetworkPolicies, an
 optional bundled Valkey (Celery broker, results, cache) and, for dev/eval,
-PostgreSQL, secrets synced
+PostgreSQL and Keycloak (OIDC provider), secrets synced
 from Vault (Vault Secrets Operator), and optional prometheus-operator / Grafana
 wiring for the cluster's own monitoring.
 
@@ -30,6 +30,8 @@ render: see their comment in `values.yaml`.
   production. `postgres.enabled: true` bundles one for dev/eval only (see
   [Bundled PostgreSQL](#bundled-postgresql-postgres--deveval-only)).
 - **OIDC provider** (confidential client — [OIDC provider](#oidc-provider-oidc)).
+  `keycloak.enabled: true` bundles a Keycloak for dev/eval only (see
+  [Bundled Keycloak](#bundled-keycloak-keycloak--deveval-only)).
 - **Valkey/Redis** (Celery broker and results, cache) with
   `--maxmemory-policy noeviction`: its broker (`/0`), results (`/1`) and
   cache (`/2`) URLs in the env Secret. `valkey.enabled: true` bundles one
@@ -147,6 +149,51 @@ operated server with backups, `DATABASE_URL` in the env Secret / Vault.
   `route.openshift.io` API (or with `postgres.targetPlatform: openshift`), so
   `restricted-v2` assigns them.
 
+## Bundled Keycloak (`keycloak.*`) — dev/eval only
+
+`keycloak.enabled: true` (off by default) adds the [cloudpirates `keycloak`
+chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/keycloak)
+(pinned like Valkey) as the OIDC provider. Production uses an external
+identity provider ([OIDC provider](#oidc-provider-oidc)).
+
+- **The realm is not in the chart.** Keycloak runs `start-dev` with an
+  ephemeral database and re-imports its realm at every start, so the realm
+  JSON is the whole configuration — and it holds demo credentials, so it
+  never ships with the chart: pass it at install/upgrade time, e.g.
+  `--set-file keycloak.realm.configFile=dev/keycloak/realm.json` (the chart
+  refuses to render without a realm). Pass it on **every** upgrade, and
+  change a pod annotation when it changes (e.g.
+  `keycloak.podAnnotations.checksum/realm`) so the pod re-imports it. The
+  subchart also copies `configFile` into a ConfigMap — for a realm holding
+  real credentials use `keycloak.realm.existingSecret` (key `realm.json`).
+  The dev realm's client allows only `https://advisoryhub.localhost:9443`:
+  for another host, pass a copy with that host instead.
+- **The OIDC endpoints are wired for you.** Empty `oidc.*Endpoint` values
+  are derived from realm `oidc.realm`: authorization and logout
+  from `keycloak.keycloak.hostname` — the public URL the browser reaches
+  (required; also the token issuer) — token, userinfo and JWKS from the
+  in-cluster Service, which `--hostname-backchannel-dynamic=true` (the
+  default `keycloak.keycloak.extraArgs`) makes Keycloak accept while tokens
+  keep the public issuer. An explicit `oidc.*Endpoint` value wins.
+  With a `keycloak.keycloak.httpRelativePath` such as `/auth`, the in-cluster
+  endpoints carry it, the browser-facing ones only the path of
+  `keycloak.keycloak.hostname` — set it to `https://keycloak.example.org/auth`,
+  as Keycloak builds its own public URLs (issuer, login pages) from that
+  value alone.
+- **The client secret is generated** (random, kept across upgrades) into
+  `<release>-keycloak-oidc-client`: the web pods get `OIDC_RP_CLIENT_SECRET`
+  from it (winning over the env Secret) and Keycloak resolves the realm's
+  `${OIDC_RP_CLIENT_SECRET}` placeholder from it — through the default
+  `keycloak.extraEnvVars`, so keep that entry when adding variables.
+  `oidc.clientId` must match the realm's client.
+- **Exposure** is the subchart's own Ingress (`keycloak.ingress.*`; no
+  OpenShift Route). Behind ingress-nginx, give it a larger proxy buffer for
+  Keycloak's cookies (`nginx.ingress.kubernetes.io/proxy-buffer-size`).
+- **Not for production**: a single instance, no persistence, no TLS of its
+  own. A non-empty `networkPolicy.egress` gets the app→Keycloak rule
+  appended; Keycloak itself is not covered by the chart's ingress
+  NetworkPolicies (the browser reaches it).
+
 ## Secrets from Vault (`vault.*`)
 
 `vault.enabled: true` syncs the secrets from Vault (KV v2) through the
@@ -163,7 +210,7 @@ the env-var names, verbatim:
 |---|---|---|
 | `DJANGO_SECRET_KEY` | always | env |
 | `OIDC_RP_CLIENT_ID` | unless `oidc.clientId` is set in the values (it is not secret) | env |
-| `OIDC_RP_CLIENT_SECRET` | always | env |
+| `OIDC_RP_CLIENT_SECRET` | always, unless `keycloak.enabled` (dev/eval: generated) | env |
 | `DATABASE_URL` | unless `postgres.enabled` (dev/eval) | env |
 | `VALKEY_PASSWORD` | `valkey.enabled` and `vault.valkeyPassword` (default) — URL-safe characters only (it is embedded in `redis://` URLs); set `valkey.auth.usersExistingSecret: <release>-valkey-credentials` | `<release>-valkey-credentials` |
 | `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | unless `valkey.enabled` — never copied with the bundled Valkey on, even through `vault.extraEnvKeys` | env |
@@ -190,8 +237,9 @@ the env-var names, verbatim:
   `vault.serviceAccountName` (default `secrets-manager-sa`) of the release
   namespace, with a policy that can read the entry — for KV v2 the `data/`
   path: `path "csi/data/advisoryhub/prod" { capabilities = ["read"] }`.
-- **Not in Vault**: the credentials of the dev/eval bundled PostgreSQL — its
-  application role — are generated by the subchart.
+- **Not in Vault**: the credentials of the dev/eval bundled components are
+  generated by the chart or the subcharts — the PostgreSQL application role,
+  Keycloak's admin and OIDC client secret.
 - Mutually exclusive with `secrets.existingSecret` / `secrets.create` and
   their `files.*` twins (refused at render).
 - **Moving an existing release to Vault**: VSO only writes Secrets it
@@ -300,7 +348,8 @@ controller via `podAnnotations`.
 
 ## OIDC provider (`oidc.*`)
 
-The chart deploys no identity provider. Register a confidential client
+The chart deploys no identity provider in production (the bundled Keycloak
+is dev/eval only). Register a confidential client
 (redirect `https://<host>/oidc/callback/`, post-logout redirect
 `https://<host>/accounts/signed-out/`, PKCE `S256`) and copy the endpoints of
 its discovery document into `oidc.*`; the provider-side checklist is
@@ -337,7 +386,8 @@ What the values alone don't tell:
   would not boot.
 - **Client secret.** `OIDC_RP_CLIENT_SECRET` comes from the env Secret or
   Vault — or from a Secret the provider side manages, through `extraEnv`
-  (`valueFrom.secretKeyRef`; container `env` wins over `envFrom`).
+  (`valueFrom.secretKeyRef`; container `env` wins over `envFrom`). With the
+  bundled Keycloak the chart generates and wires it.
 
 ## Design decisions you should not fight
 

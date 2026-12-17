@@ -71,6 +71,15 @@ the re-prompt; otherwise users can't publish.
 > the `advisoryhub-security` admin group and two project-team groups, and writes the
 > client secret into `dev/kanidm/.env.kanidm`. It uses `ES256` and self-signed TLS
 > (`OIDC_VERIFY_SSL=False`) — both dev-only.
+>
+> **Worked example (Keycloak).** [`dev/keycloak/realm.json`](https://github.com/eclipse-csi/advisoryhub/blob/main/dev/keycloak/realm.json)
+> is the same setup for Keycloak: a confidential `advisoryhub` client (PKCE
+> `S256`, post-logout redirect), a `groups` client scope (Keycloak rejects an
+> unknown requested scope) with a group-membership mapper, groups named
+> `…@localhost` for the SPN filter above, and `RS256` tokens carrying `auth_time`
+> for step-up. The Helm chart's bundled Keycloak (`keycloak.enabled`, dev/eval)
+> imports it and derives the endpoints and client secret — see
+> [deploy-kubernetes.md §2.4](./deploy-kubernetes.md#24-oidc-provider-external-or-bundled-keycloak-deveval).
 
 ---
 

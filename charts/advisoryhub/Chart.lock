@@ -5,5 +5,8 @@ dependencies:
 - name: postgres
   repository: oci://registry-1.docker.io/cloudpirates
   version: 0.22.1
-digest: sha256:a0560fe2eff8686ce40571cf7298a1a5037c23e4c3b2937087c49d5d2c03a1c0
-generated: "2026-12-11T18:42:17.243095538+01:00"
+- name: keycloak
+  repository: oci://registry-1.docker.io/cloudpirates
+  version: 0.22.4
+digest: sha256:2611e442d407152dd074e4ca841b826ccdfba58da2b37f7ecbd8eae78d3b8873
+generated: "2026-12-17T23:54:22.696846033+01:00"

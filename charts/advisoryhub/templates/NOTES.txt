@@ -52,6 +52,18 @@ PostgreSQL): {{ include "advisoryhub.postgres.host" . }}:{{ include "advisoryhub
 {{ include "advisoryhub.postgres.userSecretName" . }}.
 {{- end }}
 
+{{- if .Values.vault.enabled }}
+
+Secrets are synced from Vault ({{ .Values.vault.secretMount }}/{{ .Values.vault.secretPath }}) by the Vault Secrets
+Operator. Check the sync with:
+
+  kubectl -n {{ .Release.Namespace }} get vaultauth,vaultstaticsecret -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} describe vaultstaticsecret {{ include "advisoryhub.fullname" . }}-env
+
+Until VSO has created the env Secret, the migrate Job and the app pods wait
+(CreateContainerConfigError: the Secret is not found).
+{{- end }}
+
 {{- if .Values.migrate.enabled }}
 {{- if include "advisoryhub.migrate.withRelease" . }}
 

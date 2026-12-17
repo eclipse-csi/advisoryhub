@@ -110,23 +110,27 @@ default ADVISORYHUB_BASE_URL.
 {{- end }}
 
 {{/*
-Name of the Secret applied via envFrom ("" when none is configured).
+Name of the Secret applied via envFrom ("" when none is configured). With
+vault.enabled it is written by the Vault Secrets Operator
+(vault-static-secrets.yaml).
 */}}
 {{- define "advisoryhub.envSecretName" -}}
 {{- if .Values.secrets.existingSecret -}}
 {{- .Values.secrets.existingSecret -}}
-{{- else if .Values.secrets.create -}}
+{{- else if or .Values.secrets.create .Values.vault.enabled -}}
 {{- printf "%s-env" (include "advisoryhub.fullname" .) -}}
 {{- end -}}
 {{- end }}
 
 {{/*
-Name of the key-files Secret ("" when none is configured).
+Name of the key-files Secret ("" when none is configured). With
+vault.enabled it exists only when a key file is needed (ssh publication or
+GHSA).
 */}}
 {{- define "advisoryhub.filesSecretName" -}}
 {{- if .Values.secrets.files.existingSecret -}}
 {{- .Values.secrets.files.existingSecret -}}
-{{- else if .Values.secrets.files.create -}}
+{{- else if or .Values.secrets.files.create (and .Values.vault.enabled (or (eq .Values.pubRepo.auth "ssh") .Values.ghsa.enabled)) -}}
 {{- printf "%s-keys" (include "advisoryhub.fullname" .) -}}
 {{- end -}}
 {{- end }}
@@ -411,13 +415,16 @@ dial. Seen through lookup (helm CLI); empty under helm template.
 "true" when the migrate Job must be a plain resource created with the release
 rather than a pre-install/pre-upgrade hook: the release itself creates what the
 Job needs to start, which does not exist before Helm applies the release — the
-bundled PostgreSQL (postgres.enabled). As a hook, the Job would wait for it while
-Helm waits for the hook before creating it: a deadlock. Always so on install
-with it enabled; on upgrade whenever the hook could not reach the database
-before Helm applies the release (advisoryhub.postgres.reachable): it was just
-enabled, a failed install left it without a ready pod (the repair is in the
-release Helm has yet to apply), or postgres.service.port changes (the Service
-still exposes the old port). Seen through `lookup`.
+bundled PostgreSQL (postgres.enabled) or the env Secret written by the Vault
+Secrets Operator (vault.enabled). As a hook, the Job would wait for them while
+Helm waits for the hook before creating them: a deadlock. Always so on install
+with either enabled; on upgrade only when the dependency is not there yet (it
+was just enabled), seen through `lookup`. For PostgreSQL that is also a
+release whose hook could not reach it first (advisoryhub.postgres.reachable):
+no ready pod after a failed install, or a change of postgres.service.port.
+For Vault that is an env Secret that does not exist yet: the upgrade that
+moves a release to Vault. When a Secret of that name exists, the hook runs on
+its values, whoever wrote them.
 `helm template` renders every revision as an install: applying its output is
 not supported (chart README, Upgrades & rollback — a plain Job's pod template
 is immutable).
@@ -425,8 +432,11 @@ is immutable).
 {{- define "advisoryhub.migrate.withRelease" -}}
 {{- $with := false -}}
 {{- if .Release.IsInstall -}}
-{{- $with = .Values.postgres.enabled -}}
+{{- $with = or .Values.postgres.enabled .Values.vault.enabled -}}
 {{- else -}}
+{{- if and .Values.vault.enabled (not (lookup "v1" "Secret" .Release.Namespace (include "advisoryhub.envSecretName" .))) -}}
+{{- $with = true -}}
+{{- end -}}
 {{- if and .Values.postgres.enabled (not (include "advisoryhub.postgres.reachable" .)) -}}
 {{- $with = true -}}
 {{- end -}}
@@ -439,7 +449,7 @@ Name of the migrate Job. As a hook, <fullname>-migrate: before-hook-creation
 replaces the previous run. Created with the release (advisoryhub.migrate.withRelease),
 suffixed with the release revision: a Job's pod template is immutable and a
 finished Job never runs again, so a retried install/upgrade (e.g. after the
-Job hit its deadline waiting for the database) must get a
+Job hit its deadline waiting for a Secret VSO had not synced yet) must get a
 fresh Job, not the failed one back. Helm deletes the previous revision's Job
 with the resources the new revision no longer renders. At most 63 characters.
 */}}
@@ -579,7 +589,8 @@ maintenance flag lost. Refuse instead, judging the env Secret the pods will
 get: with secrets.create, secrets.values (the live Secret is a hook rewritten
 only after this render); with secrets.existingSecret, the key NAMES of the
 live Secret through `lookup` (helm CLI; empty under `helm template`, which
-is not supported for deploying). */ -}}
+is not supported for deploying). With vault.enabled the three keys are never copied from Vault
+(advisoryhub.vault.envKeys), so there is nothing to check. */ -}}
 {{- $envKeys := list -}}
 {{- $source := "" -}}
 {{- if $.Values.secrets.create -}}
@@ -611,6 +622,22 @@ with none there is no database at all (`default` would take 0 for unset). */ -}}
 {{- end -}}
 {{- if .replication.enabled -}}
 {{- fail "postgres.replication is not supported: the bundled PostgreSQL is a single dev/eval instance — use postgres.enabled=false and an external PostgreSQL" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.vault.enabled -}}
+{{- range $k := list "authPath" "role" "secretMount" "secretPath" -}}
+{{- if not (index $.Values.vault $k) -}}
+{{- fail (printf "vault.%s is required when vault.enabled is true" $k) -}}
+{{- end -}}
+{{- end -}}
+{{- if or .Values.secrets.existingSecret .Values.secrets.create .Values.secrets.files.existingSecret .Values.secrets.files.create -}}
+{{- fail "vault.enabled syncs the env and key-files Secrets from Vault — leave secrets.existingSecret / secrets.files.existingSecret empty and secrets.create / secrets.files.create false" -}}
+{{- end -}}
+{{- if and .Values.valkey.enabled .Values.vault.valkeyPassword -}}
+{{- $want := include "advisoryhub.vault.valkeySecretName" . -}}
+{{- if ne (include "advisoryhub.valkey.secretName" .) $want -}}
+{{- fail (printf "vault.valkeyPassword syncs the bundled Valkey's password from Vault (key VALKEY_PASSWORD) into Secret %s — set valkey.auth.usersExistingSecret: %q (or vault.valkeyPassword: false to keep the chart's generated password)" $want $want) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -703,6 +730,71 @@ so restricting egress never silently cuts the broker or database off.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- end }}
+
+{{/*
+Vault Secrets Operator (vault.enabled). Vault keys keep the name of the
+Secret key they land in: env-var names for the env Secret (copied verbatim,
+an allowlist), PUB_REPO_SSH_KEY / GITHUB_APP_PRIVATE_KEY for the key files,
+VALKEY_PASSWORD for the bundled Valkey.
+*/}}
+
+{{/* Name of the VaultAuth, which every VaultStaticSecret references. */}}
+{{- define "advisoryhub.vault.authName" -}}
+{{- printf "%s-vault-auth" (include "advisoryhub.fullname" .) -}}
+{{- end }}
+
+{{- define "advisoryhub.vault.valkeySecretName" -}}
+{{- printf "%s-valkey-credentials" .Release.Name -}}
+{{- end }}
+
+{{/* Key files VSO copies from Vault: a JSON map, file name → Vault key. */}}
+{{- define "advisoryhub.vault.keyFiles" -}}
+{{- $files := dict -}}
+{{- if eq .Values.pubRepo.auth "ssh" -}}
+{{- $_ := set $files "pub-repo-ssh-key" "PUB_REPO_SSH_KEY" -}}
+{{- end -}}
+{{- if .Values.ghsa.enabled -}}
+{{- $_ := set $files "github-app-private-key" "GITHUB_APP_PRIVATE_KEY" -}}
+{{- end -}}
+{{- $files | toJson -}}
+{{- end }}
+
+{{/*
+Env-var names copied from Vault into the env Secret (JSON list). The broker,
+results and cache URLs only with valkey.enabled=false — even through
+vault.extraEnvKeys: the bundled Valkey's URLs are container env, which a copy
+in the env Secret could only contradict (see advisoryhub.validate).
+*/}}
+{{- define "advisoryhub.vault.envKeys" -}}
+{{- $keys := list "DJANGO_SECRET_KEY" "DATABASE_URL" -}}
+{{- if not .Values.valkey.enabled -}}
+{{- $keys = concat $keys (include "advisoryhub.valkey.urlKeys" . | fromJsonArray) -}}
+{{- end -}}
+{{- $keys = concat $keys (list
+    "OIDC_RP_CLIENT_ID" "OIDC_RP_CLIENT_SECRET"
+    "EMAIL_HOST_USER" "EMAIL_HOST_PASSWORD"
+    "PUB_REPO_TOKEN" "GITHUB_APP_WEBHOOK_SECRET"
+    "ECLIPSE_API_CLIENT_ID" "ECLIPSE_API_CLIENT_SECRET"
+    "SENTRY_DSN" "ALTCHA_HMAC_KEY" "PMI_API_TOKEN" "SIMILARITY_LLM_API_KEY") .Values.vault.extraEnvKeys | uniq -}}
+{{- if .Values.valkey.enabled -}}
+{{- range include "advisoryhub.valkey.urlKeys" . | fromJsonArray -}}
+{{- $keys = without $keys . -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $keys -}}
+{{- end }}
+
+{{/*
+rolloutRestartTargets for a VaultStaticSecret: the app Deployments listed in
+.components (web/worker/beat). Pass (dict "ctx" $ "components" (list …)).
+*/}}
+{{- define "advisoryhub.vault.restartTargets" -}}
+{{- $targets := list -}}
+{{- range .components -}}
+{{- $targets = append $targets (dict "kind" "Deployment" "name" (printf "%s-%s" (include "advisoryhub.fullname" $.ctx) .)) -}}
+{{- end -}}
+{{- toYaml $targets -}}
 {{- end }}
 
 {{/*

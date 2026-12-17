@@ -171,8 +171,8 @@ the closing parenthesis ("." and "-" are valid in a variable name). */ -}}
 {{/*
 initContainers of web/worker/beat (migrate.enabled + migrate.waitForMigrations):
 hold the pod until `manage.py migrate --check` passes. When the release itself
-creates the database (postgres.enabled) — on
-install, or on an upgrade that enables it — the migrate Job runs alongside
+creates the database (postgres.enabled) or the env Secret (vault.enabled) — on
+install, or on an upgrade that enables them — the migrate Job runs alongside
 the Deployments (templates/job-migrate.yaml): without this,
 beat fires its periodic tasks and web serves on a schema-less database
 ("relation … does not exist"; /readyz's SELECT 1 does not notice). Otherwise

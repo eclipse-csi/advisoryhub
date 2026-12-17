@@ -40,7 +40,9 @@
         "timeZone": { "type": "string" },
         "logLevel": { "enum": ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] },
         "useXForwardedProto": { "type": "boolean" },
-        "trustedProxyCount": { "type": "integer", "minimum": 0 }
+        "trustedProxyCount": { "type": "integer", "minimum": 0 },
+        "repoUrl": { "type": ["string", "null"] },
+        "discussionsUrl": { "type": ["string", "null"] }
       }
     },
     "oidc": {
@@ -56,7 +58,18 @@
         "signAlgo": { "type": "string" },
         "groupClaim": { "type": "string" },
         "adminGroup": { "type": "string" },
-        "trustEmail": { "type": "boolean" }
+        "requireEmailVerified": { "type": "boolean" },
+        "trustEmail": { "type": "boolean" },
+        "usePkce": { "type": "boolean" },
+        "verifySsl": { "type": "boolean" },
+        "stepUp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": { "type": "boolean" },
+            "maxAgeSeconds": { "type": "integer", "minimum": 1 }
+          }
+        }
       }
     },
     "email": {
@@ -68,7 +81,8 @@
         "host": { "type": "string" },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "useTls": { "type": "boolean" },
-        "useSsl": { "type": "boolean" }
+        "useSsl": { "type": "boolean" },
+        "timeout": { "type": "integer", "minimum": 1 }
       }
     },
     "pubRepo": {
@@ -94,7 +108,10 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "appId": { "type": "integer", "minimum": 0 },
-        "apiBaseUrl": { "type": "string" }
+        "apiBaseUrl": { "type": "string" },
+        "autoPublish": { "type": "boolean" },
+        "syncIntervalHours": { "type": "integer", "minimum": 1 },
+        "discoveryIntervalHours": { "type": "integer", "minimum": 1 }
       }
     },
     "pmi": {
@@ -161,6 +178,52 @@
       "properties": {
         "includeBroker": { "type": "boolean" },
         "includePubRepo": { "type": "boolean" }
+      }
+    },
+    "csp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reportOnly": { "type": "boolean" },
+        "reportUri": { "type": "string" }
+      }
+    },
+    "ratelimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "reaper": {
+      "$comment": "Bounds from the code (the worker's threads pool enforces no Celery time limit): the git timeouts of a publication run add up to 780 (publication/git_service.py), the similarity bound follows similarity.timeout and is checked at render (advisoryhub.validate), a CVE push's worst case (ghsa/client.py: installation token, then _MAX_ATTEMPTS attempts of _CONNECT_TIMEOUT + _READ_TIMEOUT, each followed by a wait of at most _MAX_RETRY_AFTER, 280), the broker visibility_timeout of config/settings/base.py (3600).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "publication": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "runningAfterSeconds": { "type": "integer", "exclusiveMinimum": 780 },
+            "queuedAfterSeconds": { "type": "integer", "exclusiveMinimum": 3600 }
+          }
+        },
+        "ghsaCvePush": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "runningAfterSeconds": { "type": "integer", "exclusiveMinimum": 280 },
+            "queuedAfterSeconds": { "type": "integer", "exclusiveMinimum": 3600 }
+          }
+        },
+        "similarityCheck": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "runningAfterSeconds": { "type": "integer", "minimum": 1 },
+            "queuedAfterSeconds": { "type": "integer", "exclusiveMinimum": 3600 }
+          }
+        }
       }
     },
     "secrets": {

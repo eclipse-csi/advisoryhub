@@ -5,6 +5,8 @@
 # validated against a vendored schema generated from openshift/api's CRD
 # (dev/kubeconform-schemas/). Pass -i (or set OFFLINE=1) to skip the remote
 # catalog when it is unreachable.
+# Also fails on a value rendered in scientific notation, and checks that a
+# combination the app refuses at startup fails the render (see below).
 # Run by CI's helm job and `mise run helm-validate`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,16 +16,24 @@ CRD_SCHEMAS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Gro
 LOCAL_SCHEMAS='dev/kubeconform-schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
 args=(-strict -summary -schema-location default -schema-location "$LOCAL_SCHEMAS")
-if [ "${OFFLINE:-0}" = "1" ] || [ "${1:-}" = "-i" ]; then
+if [[ "${OFFLINE:-0}" = "1" ]] || [[ "${1:-}" = "-i" ]]; then
   args+=(-ignore-missing-schemas)
 else
   args+=(-schema-location "$CRD_SCHEMAS")
 fi
 
-for fixture in minimal okd vanilla; do
-  echo "=== kubeconform: ci/${fixture}-values.yaml ==="
-  helm template advisoryhub "$CHART" -f "$CHART/ci/${fixture}-values.yaml" \
-    | kubeconform "${args[@]}"
+for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml; do
+  echo "=== kubeconform: ${values} ==="
+  rendered=$(helm template advisoryhub "$CHART" -f "$CHART/${values}")
+  kubeconform "${args[@]}" <<<"$rendered"
+  # Helm reads a number from a values file as a float64: rendered without
+  # int64, an env value comes out in scientific notation from 1e6 on
+  # (okd-values.yaml's GitHub App id), which the app's int settings reject at
+  # startup.
+  if grep -nE '"[0-9.]+e[+-][0-9]+"' <<<"$rendered"; then
+    echo "ERROR: ${values}: a number is rendered in scientific notation (missing | int64)" >&2
+    exit 1
+  fi
 done
 
 # advisoryhub.dedupeEnv orders the env by its $(VAR) references as Kubernetes
@@ -64,3 +74,46 @@ if [[ "$env_home" != ' - name: HOME value: /tmp/custom:$$(HOME)/beat ' ]]; then
   exit 1
 fi
 echo "resolved as expected"
+# The app refuses to boot with OIDC_TRUST_EMAIL and OIDC_REQUIRE_EMAIL_VERIFIED
+# both True (INV-OIDC-6): the chart must fail the render instead, for that reason.
+echo "=== refused: oidc.trustEmail with oidc.requireEmailVerified ==="
+if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/minimal-values.yaml" \
+    --set oidc.trustEmail=true --set oidc.requireEmailVerified=true 2>&1); then
+  echo "ERROR: oidc.trustEmail with oidc.requireEmailVerified rendered" >&2
+  exit 1
+elif ! grep -q 'oidc.trustEmail and oidc.requireEmailVerified cannot both be true' <<<"$out"; then
+  echo "ERROR: the render failed for another reason:" >&2
+  echo "$out" >&2
+  exit 1
+fi
+echo "refused as expected"
+
+# The reaper thresholds must exceed the longest a live task can run: the
+# worker's threads pool does not enforce Celery's time limits, so the bounds
+# are the tasks' own I/O timeouts (780 s of git commands for a publication;
+# for a similarity check, a function of similarity.timeout).
+reaper_refused() {
+  local name="$1" expected="$2" out
+  shift 2
+  echo "=== refused: ${name} ==="
+  if out=$(helm template advisoryhub "$CHART" -f "$CHART/ci/minimal-values.yaml" "$@" 2>&1); then
+    echo "ERROR: ${name} rendered" >&2
+    exit 1
+  elif ! grep -qF "$expected" <<<"$out"; then
+    echo "ERROR: the render failed for another reason:" >&2
+    echo "$out" >&2
+    exit 1
+  fi
+  echo "refused as expected"
+}
+reaper_refused "a publication reaper threshold of 780 s" "runningAfterSeconds" \
+  --set reaper.publication.runningAfterSeconds=780
+reaper_refused "a CVE-push reaper threshold of 280 s" "runningAfterSeconds" \
+  --set reaper.ghsaCvePush.runningAfterSeconds=280
+reaper_refused "a similarity reaper threshold of 1575 s" "must exceed 1575 s" \
+  --set reaper.similarityCheck.runningAfterSeconds=1575
+reaper_refused "the default similarity threshold with a 300 s LLM timeout" "must exceed 3735 s" \
+  --set similarity.timeout=300
+# The openai adapter may send each request twice (response_format fallback).
+reaper_refused "a similarity reaper threshold of 3150 s with the openai provider" "must exceed 3150 s" \
+  --set similarity.provider=openai --set reaper.similarityCheck.runningAfterSeconds=3150

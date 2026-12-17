@@ -15,6 +15,10 @@ Two reference files back this page:
 Legend: **Secret** = must come from a vault, never a committed manifest.
 **Required** = has no usable production default.
 
+On Kubernetes, the Helm chart renders the non-secret settings from its values
+(each value names the variable it sets) and takes the secret ones from its env
+Secret — see the [chart README](https://github.com/eclipse-csi/advisoryhub/blob/main/charts/advisoryhub/README.md).
+
 ---
 
 ## 1. Settings modules
@@ -132,7 +136,7 @@ See [integrations.md §2](./integrations.md#2-publication-git-repository).
 | `PUB_CVE_PATH_TEMPLATE` | `cves/{year}/{bucket}/{cve_id}.json` | CVE-record path (mirrors the cvelistV5 layout); placeholders `{year}`, `{bucket}`, `{cve_id}`. |
 | `PUB_CVE_ASSIGNER_ORG_ID` | *(empty)* | **Required to publish a CVE-assigned advisory.** The EF CNA's v4 UUID — publishing fails loudly while empty. |
 | `PUB_CVE_ASSIGNER_SHORT_NAME` | `eclipse` | CNA short name written into the CVE record. |
-| `PUB_TASK_STALE_RUNNING_AFTER_SECONDS` | `1800` | The stale-task reaper (beat, every 10 min) fails a task still `running` this long after `started_at` (worker killed mid-run), so it stops blocking publish ([INV-PUB-7](../specification/invariant.md#inv-pub-7)). Must exceed a run's worst case, 780 s: the worker's threads pool does not enforce the task's time limit, so the bound is the sum of the git commands' own timeouts. |
+| `PUB_TASK_STALE_RUNNING_AFTER_SECONDS` | `1800` | The stale-task reaper (beat, every 10 min) fails a task still `running` this long after `started_at` (worker killed mid-run), so it stops blocking publish ([INV-PUB-7](../specification/invariant.md#inv-pub-7)). Must exceed a run's worst case, 780 s: the worker's threads pool does not enforce the task's time limit, so the bound is the sum of the git commands' own timeouts; the Helm chart rejects 780 s or less. |
 | `PUB_TASK_STALE_QUEUED_AFTER_SECONDS` | `7200` | Same for a task still `queued` after `created_at` (enqueue lost to a broker outage). Must exceed the broker visibility timeout (3600 s). |
 
 ## 9. GHSA / GitHub App & PMI
@@ -150,7 +154,7 @@ Off by default. See [integrations.md §3](./integrations.md#3-ghsa--github-app-o
 | `GHSA_AUTO_PUBLISH_ENABLED` | `True` | Publish a GHSA-linked advisory when GitHub publishes it, and re-publish it when its synced content changes ([INV-GHSA-3](../specification/invariant.md#inv-ghsa-3)). `False` leaves only the admins' manual publish. |
 | `GHSA_SYNC_INTERVAL_HOURS` | `6` | Beat cadence of the reconcile poll re-syncing active GHSA-linked advisories. |
 | `GHSA_DISCOVERY_INTERVAL_HOURS` | `24` | Beat cadence of the full discovery sweep, the backstop for undelivered webhooks; on-demand discovery from the admin console is the primary path. |
-| `GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS` | `1800` | The CVE-push reaper (beat, every 10 min) fails a push still `running` this long, and clears the advisory's stuck "Pending" badge. Must exceed a push's worst case: no time limit, ~165 s (installation token, then 3 attempts of up to 40 s with backoff), more if GitHub answers with a long `Retry-After`. Database only: runs even with `GHSA_FEATURE_ENABLED` off. |
+| `GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS` | `1800` | The CVE-push reaper (beat, every 10 min) fails a push still `running` this long, and clears the advisory's stuck "Pending" badge. Must exceed a push's worst case: no time limit, 280 s (installation token, then 3 attempts of up to 40 s, each followed by backoff or a `Retry-After` wait capped at 60 s); the Helm chart rejects 280 s or less. Database only: runs even with `GHSA_FEATURE_ENABLED` off. |
 | `GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS` | `7200` | Same for a push still `queued`. Must exceed the broker visibility timeout (3600 s). |
 | `PMI_API_BASE_URL` | `https://projects.eclipse.org/api` | Eclipse PMI (project↔repo) API. |
 | `PMI_API_TOKEN` | *(empty)* | **Secret (if set).** Usually blank — PMI is public. |
@@ -186,7 +190,7 @@ to reach the configured LLM provider ([INV-SIM-2](../specification/invariant.md#
 | `SIMILARITY_LLM_TIMEOUT` | `120` | Per-request read timeout in seconds (connect timeout is fixed at 10). |
 | `SIMILARITY_CANDIDATE_LIMIT` | `60` | Max prefiltered candidates sent to the LLM judge call. |
 | `SIMILARITY_MIN_CONFIDENCE` | `20` | Store matches at/above this confidence (0–100). |
-| `SIMILARITY_CHECK_STALE_RUNNING_AFTER_SECONDS` | `1800` | The similarity reaper (beat, every 10 min) fails a check still `running` this long, so the panel's re-run button works again. Must exceed a check's worst case, `12 × (10 + SIMILARITY_LLM_TIMEOUT) + 15` s (1575 s by default), and twice that with `SIMILARITY_LLM_PROVIDER=openai` (3150 s: its adapter may send each request again without `response_format`) — raise the default there: the worker's threads pool does not enforce the task's time limit, so the bound is the LLM requests' own timeouts and retries. Database only: runs even with `SIMILARITY_CHECK_ENABLED` off. |
+| `SIMILARITY_CHECK_STALE_RUNNING_AFTER_SECONDS` | `1800` | The similarity reaper (beat, every 10 min) fails a check still `running` this long, so the panel's re-run button works again. Must exceed a check's worst case, `12 × (10 + SIMILARITY_LLM_TIMEOUT) + 15` s (1575 s by default), and twice that with `SIMILARITY_LLM_PROVIDER=openai` (3150 s: its adapter may send each request again without `response_format`) — raise the default there: the worker's threads pool does not enforce the task's time limit, so the bound is the LLM requests' own timeouts and retries; the Helm chart defaults to 3600 s and rejects a lower value than the bound. Database only: runs even with `SIMILARITY_CHECK_ENABLED` off. |
 | `SIMILARITY_CHECK_STALE_QUEUED_AFTER_SECONDS` | `7200` | Same for a check still `queued`. Must exceed the broker visibility timeout (3600 s). |
 
 ## 12. Public report intake

@@ -117,8 +117,8 @@ env = environ.Env(
     # acks_late, so a worker hard-killed mid-push leaves the task 'running'
     # with no redelivery — and the advisory's CVE-push badge stuck at
     # "Pending". A push is a single GitHub API call of at most 3 attempts
-    # bounded by the client's connect/read timeouts (10s/30s) plus backoff
-    # (~165s at worst, short of a long Retry-After), so 1800s for RUNNING (from
+    # bounded by the client's connect/read timeouts (10s/30s) plus backoff or
+    # a Retry-After wait capped at 60s (280s at worst), so 1800s for RUNNING (from
     # started_at) is enormously safe; QUEUED (from created_at) mirrors the
     # other reapers' 2x-visibility_timeout default. DB-only — no GitHub
     # egress — so the reaper runs even while GHSA_FEATURE_ENABLED is off.

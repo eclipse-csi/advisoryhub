@@ -1137,8 +1137,8 @@ def reap_stale_cve_push_tasks(*, now: datetime | None = None) -> dict:
 
     Thresholds, not locks, are the real defense: a push is one GitHub API
     call of at most 3 attempts bounded by the client's connect/read timeouts
-    (10s/30s) plus backoff (~165s at worst with the installation token, short
-    of a long ``Retry-After``), so a ``running`` row older than
+    (10s/30s) plus backoff or a ``Retry-After`` wait capped at 60s (280s at
+    worst with the installation token), so a ``running`` row older than
     ``GHSA_CVE_PUSH_STALE_RUNNING_AFTER_SECONDS`` (default 1800s) cannot
     belong to a live attempt; ``queued`` rows use
     ``GHSA_CVE_PUSH_STALE_QUEUED_AFTER_SECONDS`` (default 7200s, 2× the

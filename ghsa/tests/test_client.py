@@ -151,6 +151,33 @@ def test_500_raises_after_retries(client):
 
 
 @responses.activate
+def test_retry_after_wait_is_capped(client, monkeypatch):
+    """A long Retry-After must not hold the request past the cap.
+
+    GitHub answers a rate limit with up to an hour of Retry-After: honoured in
+    full, a CVE push would outlive its reaper threshold (INV-GHSA-2).
+    """
+    waits: list[float] = []
+    monkeypatch.setattr("ghsa.client.time.sleep", waits.append)
+    responses.add(
+        responses.POST,
+        "https://api.github.com/app/installations/67890/access_tokens",
+        json={"token": "ghs_test", "expires_at": "2099-01-01T00:00:00Z"},
+        status=201,
+    )
+    url = "https://api.github.com/repos/eclipse/r/security-advisories/GHSA-aaaa-aaaa-aaaa"
+    responses.add(responses.GET, url, json={}, status=429, headers={"Retry-After": "900"})
+    responses.add(responses.GET, url, json={}, status=503, headers={"Retry-After": "5"})
+    responses.add(responses.GET, url, json={"ghsa_id": "GHSA-aaaa-aaaa-aaaa"}, status=200)
+
+    payload = client.get_advisory("eclipse", "r", "GHSA-aaaa-aaaa-aaaa")
+
+    assert payload["ghsa_id"] == "GHSA-aaaa-aaaa-aaaa"
+    # Capped at 60 s; a shorter Retry-After is still honoured in full.
+    assert waits == [60, 5.0]
+
+
+@responses.activate
 def test_create_repository_advisory_posts_payload(client):
     responses.add(
         responses.POST,

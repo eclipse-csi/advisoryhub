@@ -51,6 +51,11 @@ _CONNECT_TIMEOUT = 10
 _READ_TIMEOUT = 30
 _MAX_ATTEMPTS = 3
 _RETRY_BACKOFF_BASE = 1.5  # seconds
+# Longest wait a Retry-After header can ask for between two attempts. GitHub
+# sends up to an hour on a rate limit; honoured in full, one request would
+# outlive the CVE-push reaper threshold (INV-GHSA-2) and hold a worker thread.
+# A request then lasts 280 s at worst with the installation token request.
+_MAX_RETRY_AFTER = 60  # seconds
 
 
 class GitHubApiError(Exception):
@@ -231,6 +236,7 @@ class GitHubAppClient:
                             delay = max(delay, float(retry_after))
                         except ValueError:
                             pass
+                    delay = min(delay, _MAX_RETRY_AFTER)
                     time.sleep(delay)
                     continue
             return resp

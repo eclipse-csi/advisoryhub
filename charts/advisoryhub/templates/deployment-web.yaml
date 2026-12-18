@@ -48,25 +48,7 @@ spec:
           envFrom:
             {{- include "advisoryhub.envFrom" . | nindent 12 }}
           env:
-            # Writable HOME under readOnlyRootFilesystem (entrypoint
-            # nss_wrapper passwd file, gunicorn control socket).
-            - name: HOME
-              value: /tmp
-            # gunicorn worker count (read natively by gunicorn).
-            - name: WEB_CONCURRENCY
-              value: {{ .Values.web.gunicornWorkers | quote }}
-            # Web only: prometheus_client multiprocess mode so the custom
-            # advisoryhub_* counters aggregate across gunicorn workers.
-            # NEVER set this on the worker — it would corrupt its
-            # single-process exporter (common/celery_metrics.py).
-            - name: PROMETHEUS_MULTIPROC_DIR
-              value: {{ .Values.web.prometheusMultiprocDir.path | quote }}
-            {{- with .Values.web.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "advisoryhub.dedupeEnv" (include "advisoryhub.web.env" .) | nindent 12 }}
           ports:
             - name: http
               containerPort: 8000

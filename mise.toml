@@ -144,7 +144,7 @@ fi
 '''
 
 [tasks.helm-lint]
-description = "helm lint the chart against the default + every ci/ values fixture"
+description = "helm lint the chart against the default + every ci/ values fixture + values-dev.yaml"
 depends = ["helm-deps"]
 run = [
   "helm lint charts/advisoryhub",
@@ -152,6 +152,8 @@ run = [
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/okd-values.yaml",
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/vanilla-values.yaml",
   "helm lint charts/advisoryhub -f charts/advisoryhub/ci/install-values.yaml",
+  # values-dev.yaml enables the bundled Keycloak: its realm comes with --set-file.
+  "helm lint charts/advisoryhub -f charts/advisoryhub/values-dev.yaml --set-file keycloak.realm.configFile=dev/keycloak/realm.json",
 ]
 
 [tasks.helm-template]
@@ -160,7 +162,7 @@ depends = ["helm-deps"]
 run = "helm template advisoryhub charts/advisoryhub -f charts/advisoryhub/ci/okd-values.yaml"
 
 [tasks.helm-validate]
-description = "helm template | kubeconform for every ci/ fixture (CRD schemas from the datreeio catalog; `mise run helm-validate -- -i` skips them offline)"
+description = "helm template | kubeconform for every ci/ fixture and values-dev.yaml (CRD schemas from the datreeio catalog; `mise run helm-validate -- -i` skips them offline)"
 depends = ["helm-deps"]
 # Wrapped in a script: kubeconform's '{{.Group}}' schema-location placeholders
 # would otherwise be eaten by mise's own template engine.
@@ -190,6 +192,41 @@ run = '''
 readmes=$(for chart in charts/*/; do [ -f "${chart}README.md.gotmpl" ] && printf '%sREADME.md ' "$chart"; done)
 git diff --exit-code -- $readmes || { echo "error: chart README out of date — run 'mise run helm-docs' and commit the result" >&2; exit 1; }
 '''
+
+[tasks.minikube-deploy]
+description = "Local minikube deployment: build the image, load it into minikube, helm upgrade --install with charts/advisoryhub/values-dev.yaml and the dev Keycloak realm (docs/operations/deploy-kubernetes.md §9)"
+depends = ["helm-deps"]
+# Every helm/kubectl call names the minikube context explicitly — never the
+# current one, which may point at a real cluster. MINIKUBE_PROFILE (default
+# `minikube`, minikube's own variable) selects the profile = context name.
+# The bundled Keycloak's realm (demo users) is never a chart value: passed with
+# --set-file on every upgrade, with a checksum/realm annotation that re-rolls
+# Keycloak (ephemeral database, realm re-imported) when realm.json changes.
+# The final rollout restart picks up a rebuilt advisoryhub:dev (same tag, no
+# spec change); once web is rolled out, dev/minikube_forward.sh makes sure the
+# background port-forward to https://*.localhost:9443 is running.
+run = '''
+profile="${MINIKUBE_PROFILE:-minikube}"
+minikube -p "$profile" status >/dev/null 2>&1 || { echo "minikube profile '$profile' is not running — start it: minikube start -p $profile" >&2; exit 1; }
+docker build -t advisoryhub:dev .
+minikube -p "$profile" image load advisoryhub:dev
+helm upgrade --install advisoryhub charts/advisoryhub --kube-context "$profile" -n advisoryhub --create-namespace \
+  -f charts/advisoryhub/values-dev.yaml \
+  --set-file keycloak.realm.configFile=dev/keycloak/realm.json \
+  --set-string keycloak.podAnnotations.checksum/realm="$(git hash-object dev/keycloak/realm.json)"
+kubectl --context "$profile" -n advisoryhub rollout restart deployment -l app.kubernetes.io/instance=advisoryhub,app.kubernetes.io/name=advisoryhub
+kubectl --context "$profile" -n advisoryhub rollout status deployment/advisoryhub-web --timeout=300s
+echo
+bash dev/minikube_forward.sh start
+'''
+
+[tasks.minikube-forward]
+description = "Make sure the background port-forward of minikube's ingress-nginx to https://*.localhost:9443 is running (minikube-deploy does it too) — how the browser reaches the minikube deployment"
+run = "bash dev/minikube_forward.sh start"
+
+[tasks.minikube-forward-stop]
+description = "Stop the background minikube port-forward started by minikube-deploy / minikube-forward"
+run = "bash dev/minikube_forward.sh stop"
 
 [tasks.verify-chart-assets]
 description = "Chart copies of the observability assets match their dev/observability/ sources"

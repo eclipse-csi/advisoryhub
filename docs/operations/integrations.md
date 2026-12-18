@@ -79,7 +79,8 @@ the re-prompt; otherwise users can't publish.
 > `…@localhost` for the SPN filter above, and `RS256` tokens carrying `auth_time`
 > for step-up. The Helm chart's bundled Keycloak (`keycloak.enabled`, dev/eval)
 > imports it and derives the endpoints and client secret — see
-> [deploy-kubernetes.md §2.4](./deploy-kubernetes.md#24-oidc-provider-external-or-bundled-keycloak-deveval).
+> [deploy-kubernetes.md §2.4](./deploy-kubernetes.md#24-oidc-provider-external-or-bundled-keycloak-deveval)
+> and [§9](./deploy-kubernetes.md#9-local-deployment-on-minikube).
 
 ---
 

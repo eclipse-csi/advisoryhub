@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Render the Helm chart for each ci/ fixture and validate the manifests with
+# Render the Helm chart for each ci/ fixture (+ the minikube values-dev.yaml,
+# with the dev Keycloak realm it is deployed with) and validate the manifests with
 # kubeconform. ServiceMonitor / PrometheusRule schemas come from the datreeio
 # CRDs-catalog; Route (a native OpenShift API, absent from that catalog) is
 # validated against a vendored schema generated from openshift/api's CRD
@@ -28,9 +29,13 @@ else
   args+=(-schema-location "$CRD_SCHEMAS")
 fi
 
-for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml ci/install-values.yaml; do
+for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml ci/install-values.yaml values-dev.yaml; do
   echo "=== kubeconform: ${values} ==="
-  rendered=$(helm template advisoryhub "$CHART" -f "$CHART/${values}")
+  extra=()
+  # values-dev.yaml enables the bundled Keycloak, whose realm is never a chart
+  # value: pass it the way `mise run minikube-deploy` does.
+  [[ "$values" = values-dev.yaml ]] && extra=(--set-file keycloak.realm.configFile=dev/keycloak/realm.json)
+  rendered=$(helm template advisoryhub "$CHART" -f "$CHART/${values}" ${extra[@]+"${extra[@]}"})
   kubeconform "${args[@]}" <<<"$rendered"
   # Helm reads a number from a values file as a float64: rendered without
   # int64, an env value comes out in scientific notation from 1e6 on

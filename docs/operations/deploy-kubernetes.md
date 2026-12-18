@@ -11,7 +11,8 @@ Grafana exist for dev/eval only (§2.3, §2.4, §7).
 In production PostgreSQL, the OIDC provider, SMTP and the publication Git
 repository are external prerequisites (see the
 [operations README §2](./README.md#2-prerequisites)), and secrets can be
-synced from Vault by the Vault Secrets Operator (§2.2).
+synced from Vault by the Vault Secrets Operator (§2.2). A local minikube
+deployment is in §9.
 
 The chart targets **OKD/OpenShift first** (`restricted-v2` SCC compatible,
 Route exposure) and runs unchanged on **vanilla Kubernetes** (Ingress
@@ -268,6 +269,7 @@ helm upgrade --install advisoryhub charts/advisoryhub -n advisoryhub -f my-value
 The chart refuses to render without the public URL or the realm. The dev
 realm's client allows only `https://advisoryhub.localhost:9443` (redirect
 URIs, web origins): for another host, pass a copy with that host instead.
+The minikube deployment (§9) is the worked example.
 
 ---
 
@@ -546,17 +548,19 @@ Valkey, PostgreSQL and Keycloak are appended automatically.
 
 ```sh
 mise run helm-deps            # vendor subcharts from Chart.lock (the tasks below depend on it)
-mise run helm-lint            # helm lint, default + all ci/ fixtures
+mise run helm-lint            # helm lint, default + all ci/ fixtures + values-dev.yaml (with the dev realm)
 mise run helm-template        # render the okd fixture
 mise run helm-validate        # render + kubeconform (Route schema vendored
                               #   in dev/kubeconform-schemas/); -- -i offline
 mise run verify-chart-assets  # chart copies of rules/dashboards match dev/observability/
 mise run helm-docs            # regenerate the chart README (helm-docs)
 mise run chart-e2e            # install test on a throwaway kind cluster
+mise run minikube-deploy      # local deployment + background port-forward, §9
 ```
 
-CI runs the same tasks (`helm` job in `.github/workflows/ci.yml`), and
-`helm-docs-check`. `.github/workflows/chart-e2e.yml` runs
+CI runs the same tasks (`helm` job in `.github/workflows/ci.yml`), lint and
+kubeconform included for `values-dev.yaml` (rendered with the dev Keycloak
+realm, §9), and `helm-docs-check`. `.github/workflows/chart-e2e.yml` runs
 `chart-e2e` on chart, image and settings changes: the chart installed for
 real on kind (`ci/install-values.yaml` — bundled PostgreSQL and Valkey,
 NetworkPolicies on), `helm test`, `/readyz` and `/metrics` (by pod IP and by
@@ -573,3 +577,101 @@ comes from `README.md.gotmpl`, the Values table from the `# --` comments of
 `values.yaml`. Edit those two, run `mise run helm-docs` and commit the result —
 `helm-docs-check` fails CI on a stale README. Every new value gets a `# --`
 comment (`# @default --` for a computed default, a `(type)` hint for `null`).
+
+---
+
+## 9. Local deployment on minikube
+
+[`charts/advisoryhub/values-dev.yaml`](https://github.com/eclipse-csi/advisoryhub/blob/main/charts/advisoryhub/values-dev.yaml)
+runs the chart on a local [minikube](https://minikube.sigs.k8s.io/) the way
+a cluster would — production settings, gunicorn, migrations hook — with the
+bundled PostgreSQL, Valkey, Keycloak (§2.4, the OIDC provider), Prometheus
+and Grafana, and the
+image built from your checkout; nothing comes from the docker-compose stack.
+Dev only: the app's env Secret is chart-managed from dev fixtures and the
+Keycloak realm, [`dev/keycloak/realm.json`](https://github.com/eclipse-csi/advisoryhub/blob/main/dev/keycloak/realm.json),
+holds demo credentials.
+
+```sh
+minikube start
+minikube addons enable ingress          # ingress-nginx, default self-signed cert
+
+mise run minikube-deploy                # docker build + minikube image load + helm upgrade --install (+ the realm),
+                                        # then a background port-forward: ingress-nginx → https://*.localhost:9443
+mise run minikube-forward-stop          # stop the port-forward (minikube-forward restarts it alone)
+```
+
+Open <https://advisoryhub.localhost:9443/> — the port matters: nothing
+listens on 443, and `django.baseUrl`, the CSRF origin, the Keycloak hostname
+and the realm's redirect URIs all expect `:9443` — accept the self-signed
+certificate (once for `advisoryhub.localhost`, once for
+`keycloak.localhost` on the first sign-in) and sign in with a demo account,
+password `correcthorsebatterystaple`:
+
+| Account | Keycloak groups | In AdvisoryHub |
+|---|---|---|
+| `admin@example.org` | `advisoryhub-security@localhost` | global admin (`OIDC_ADMIN_GROUP`) |
+| `alice@example.org` | `demo-lantern-security@localhost` | member of that group |
+| `bob@example.org` | `demo-marigold-security@localhost` | member of that group |
+| `carol@example.org` | — | no access |
+
+Grafana (<https://grafana.localhost:9443/>, anonymous read-only, admin
+password in the `advisoryhub-grafana` Secret) shows the AdvisoryHub dashboards
+from the bundled Prometheus (<https://prometheus.localhost:9443/>).
+
+Then create projects from the Admin Console. Unlike the compose stack, the
+app role here is not a superuser, so row-level security is enforced exactly
+as in production.
+
+- **Context**: `minikube-deploy` names the minikube kube-context on every
+  `helm`/`kubectl` call, whatever the current context is (it may point at a
+  real cluster), and stops early when that minikube profile is not running.
+  Set `MINIKUBE_PROFILE` for a profile other than `minikube`.
+- **Port-forward**: once web is rolled out, `minikube-deploy` makes sure a
+  background `kubectl port-forward svc/ingress-nginx-controller 9443:443` is
+  running (`dev/minikube_forward.sh`; pid and log under
+  `$XDG_RUNTIME_DIR/advisoryhub-minikube-<uid>/`). It targets the ingress
+  controller, not the app pods, so redeploys keep it; a dead one (e.g. after
+  `minikube stop`) is restarted by the next `minikube-deploy` or
+  `mise run minikube-forward`, and `mise run minikube-forward-stop` stops it.
+  It fails when another process holds port 9443 — another profile's forward
+  included — instead of pointing you at the wrong cluster.
+- **HTTPS is required**: production settings redirect plain HTTP, so the
+  browser goes through ingress-nginx (TLS) rather than a port-forward to
+  the web Service. `*.localhost` resolves to the loopback in browsers — no
+  `/etc/hosts` edit, any minikube driver.
+- **OIDC**: the browser reaches Keycloak through the same ingress, on
+  `https://keycloak.localhost:9443` — the realm's issuer, and the base of
+  the authorization and logout endpoints. The pods call the token, userinfo
+  and JWKS endpoints on the in-cluster Service
+  (`http://advisoryhub-keycloak.advisoryhub.svc:8080`); Keycloak resolves
+  its backchannel URLs dynamically, so the tokens keep the frontend issuer.
+  The chart derives all five endpoints (`values-dev.yaml` sets no endpoint:
+  `oidc.clientId` and `keycloak.keycloak.hostname` describe the provider).
+  RP-initiated logout and step-up (`prompt=login`, `auth_time`) work as
+  with a production OP; `values-dev.yaml` still turns step-up off for
+  convenience (`oidc.stepUp.required: false`).
+- **Realm**: `dev/keycloak/realm.json` is imported on every Keycloak start
+  (start-dev, ephemeral database), so it is the whole configuration: edit it
+  and re-run `minikube-deploy`, which passes it with `--set-file` and a
+  checksum annotation that rolls the pod. A manual `helm upgrade` must pass
+  it too, or the chart refuses to render. User IDs are fixed so the `sub` claim
+  stays stable across restarts. Groups carry an `@localhost` suffix because
+  AdvisoryHub keeps only SPN-form (`name@domain`) group claims, the form
+  Kanidm emits ([INV-OIDC-4](../specification/invariant.md#inv-oidc-4)). The client secret
+  is random, generated by the chart into the
+  `advisoryhub-keycloak-oidc-client` Secret, which both Keycloak (a `${…}`
+  placeholder in the realm) and the web pods read — it never appears in a
+  values file. Keycloak admin console:
+  <https://keycloak.localhost:9443/admin/>, user `admin`, password in the
+  `advisoryhub-keycloak` Secret (`helm status advisoryhub` prints the
+  command).
+- **Image**: built on the host (the DHI base needs `docker login dhi.io`)
+  as `advisoryhub:dev` and copied in with `minikube image load`
+  (`pullPolicy: Never`). Re-run `mise run minikube-deploy` after a code
+  change — it ends with a `rollout restart` to pick up the rebuilt tag.
+- **Reset**: `helm --kube-context minikube -n advisoryhub uninstall
+  advisoryhub && kubectl --context minikube -n advisoryhub delete
+  pvc --all` (the hook-managed env Secret survives `uninstall`: `kubectl
+  --context minikube -n advisoryhub delete secret advisoryhub-env`), or
+  simply `minikube delete`.

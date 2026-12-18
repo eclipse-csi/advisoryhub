@@ -841,7 +841,10 @@ means disabling it for an external Valkey (`charts/advisoryhub/templates/_helper
 `advisoryhub.validate` / `advisoryhub.valkeyEnv`). The chart can also bundle a dev/eval
 PostgreSQL (`postgres.enabled`, off by default — production uses an external one); it
 connects the app as a non-superuser role owning its database, so RLS stays enforced
-(§3.10). `/readyz` can probe the broker when
+(§3.10), and a dev/eval Keycloak as OIDC provider (`keycloak.enabled`, off by default —
+production uses an external identity provider): the chart derives the `OIDC_OP_*`
+endpoints and generates the client secret, while the realm (demo credentials) is
+passed at install time and never ships in the chart. `/readyz` can probe the broker when
 `READYZ_INCLUDE_BROKER=True` (off by default — see §7.3).
 
 ### 6.2 Beat schedule

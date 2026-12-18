@@ -4,7 +4,7 @@ Deploys AdvisoryHub — web (gunicorn), Celery worker, Celery beat — from the
 single image published at `ghcr.io/eclipse-csi/advisoryhub`, plus a migration
 hook Job, Route/Ingress exposure, probes, PDB/HPA, NetworkPolicies, an
 optional bundled Valkey (Celery broker, results, cache) and, for dev/eval,
-PostgreSQL, secrets synced
+PostgreSQL and Keycloak (OIDC provider), secrets synced
 from Vault (Vault Secrets Operator), and optional prometheus-operator / Grafana
 wiring for the cluster's own monitoring.
 
@@ -30,6 +30,8 @@ render: see their comment in `values.yaml`.
   production. `postgres.enabled: true` bundles one for dev/eval only (see
   [Bundled PostgreSQL](#bundled-postgresql-postgres--deveval-only)).
 - **OIDC provider** (confidential client — [OIDC provider](#oidc-provider-oidc)).
+  `keycloak.enabled: true` bundles a Keycloak for dev/eval only (see
+  [Bundled Keycloak](#bundled-keycloak-keycloak--deveval-only)).
 - **Valkey/Redis** (Celery broker and results, cache) with
   `--maxmemory-policy noeviction`: its broker (`/0`), results (`/1`) and
   cache (`/2`) URLs in the env Secret. `valkey.enabled: true` bundles one
@@ -147,6 +149,51 @@ operated server with backups, `DATABASE_URL` in the env Secret / Vault.
   `route.openshift.io` API (or with `postgres.targetPlatform: openshift`), so
   `restricted-v2` assigns them.
 
+## Bundled Keycloak (`keycloak.*`) — dev/eval only
+
+`keycloak.enabled: true` (off by default) adds the [cloudpirates `keycloak`
+chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/keycloak)
+(pinned like Valkey) as the OIDC provider. Production uses an external
+identity provider ([OIDC provider](#oidc-provider-oidc)).
+
+- **The realm is not in the chart.** Keycloak runs `start-dev` with an
+  ephemeral database and re-imports its realm at every start, so the realm
+  JSON is the whole configuration — and it holds demo credentials, so it
+  never ships with the chart: pass it at install/upgrade time, e.g.
+  `--set-file keycloak.realm.configFile=dev/keycloak/realm.json` (the chart
+  refuses to render without a realm). Pass it on **every** upgrade, and
+  change a pod annotation when it changes (e.g.
+  `keycloak.podAnnotations.checksum/realm`) so the pod re-imports it. The
+  subchart also copies `configFile` into a ConfigMap — for a realm holding
+  real credentials use `keycloak.realm.existingSecret` (key `realm.json`).
+  The dev realm's client allows only `https://advisoryhub.localhost:9443`:
+  for another host, pass a copy with that host instead.
+- **The OIDC endpoints are wired for you.** Empty `oidc.*Endpoint` values
+  are derived from realm `oidc.realm`: authorization and logout
+  from `keycloak.keycloak.hostname` — the public URL the browser reaches
+  (required; also the token issuer) — token, userinfo and JWKS from the
+  in-cluster Service, which `--hostname-backchannel-dynamic=true` (the
+  default `keycloak.keycloak.extraArgs`) makes Keycloak accept while tokens
+  keep the public issuer. An explicit `oidc.*Endpoint` value wins.
+  With a `keycloak.keycloak.httpRelativePath` such as `/auth`, the in-cluster
+  endpoints carry it, the browser-facing ones only the path of
+  `keycloak.keycloak.hostname` — set it to `https://keycloak.example.org/auth`,
+  as Keycloak builds its own public URLs (issuer, login pages) from that
+  value alone.
+- **The client secret is generated** (random, kept across upgrades) into
+  `<release>-keycloak-oidc-client`: the web pods get `OIDC_RP_CLIENT_SECRET`
+  from it (winning over the env Secret) and Keycloak resolves the realm's
+  `${OIDC_RP_CLIENT_SECRET}` placeholder from it — through the default
+  `keycloak.extraEnvVars`, so keep that entry when adding variables.
+  `oidc.clientId` must match the realm's client.
+- **Exposure** is the subchart's own Ingress (`keycloak.ingress.*`; no
+  OpenShift Route). Behind ingress-nginx, give it a larger proxy buffer for
+  Keycloak's cookies (`nginx.ingress.kubernetes.io/proxy-buffer-size`).
+- **Not for production**: a single instance, no persistence, no TLS of its
+  own. A non-empty `networkPolicy.egress` gets the app→Keycloak rule
+  appended; Keycloak itself is not covered by the chart's ingress
+  NetworkPolicies (the browser reaches it).
+
 ## Secrets from Vault (`vault.*`)
 
 `vault.enabled: true` syncs the secrets from Vault (KV v2) through the
@@ -163,7 +210,7 @@ the env-var names, verbatim:
 |---|---|---|
 | `DJANGO_SECRET_KEY` | always | env |
 | `OIDC_RP_CLIENT_ID` | unless `oidc.clientId` is set in the values (it is not secret) | env |
-| `OIDC_RP_CLIENT_SECRET` | always | env |
+| `OIDC_RP_CLIENT_SECRET` | always, unless `keycloak.enabled` (dev/eval: generated) | env |
 | `DATABASE_URL` | unless `postgres.enabled` (dev/eval) | env |
 | `VALKEY_PASSWORD` | `valkey.enabled` and `vault.valkeyPassword` (default) — URL-safe characters only (it is embedded in `redis://` URLs); set `valkey.auth.usersExistingSecret: <release>-valkey-credentials` | `<release>-valkey-credentials` |
 | `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_URL` | unless `valkey.enabled` — never copied with the bundled Valkey on, even through `vault.extraEnvKeys` | env |
@@ -190,8 +237,9 @@ the env-var names, verbatim:
   `vault.serviceAccountName` (default `secrets-manager-sa`) of the release
   namespace, with a policy that can read the entry — for KV v2 the `data/`
   path: `path "csi/data/advisoryhub/prod" { capabilities = ["read"] }`.
-- **Not in Vault**: the credentials of the dev/eval bundled PostgreSQL — its
-  application role — are generated by the subchart.
+- **Not in Vault**: the credentials of the dev/eval bundled components are
+  generated by the chart or the subcharts — the PostgreSQL application role,
+  Keycloak's admin and OIDC client secret.
 - Mutually exclusive with `secrets.existingSecret` / `secrets.create` and
   their `files.*` twins (refused at render).
 - **Moving an existing release to Vault**: VSO only writes Secrets it
@@ -300,7 +348,8 @@ controller via `podAnnotations`.
 
 ## OIDC provider (`oidc.*`)
 
-The chart deploys no identity provider. Register a confidential client
+The chart deploys no identity provider in production (the bundled Keycloak
+is dev/eval only). Register a confidential client
 (redirect `https://<host>/oidc/callback/`, post-logout redirect
 `https://<host>/accounts/signed-out/`, PKCE `S256`) and copy the endpoints of
 its discovery document into `oidc.*`; the provider-side checklist is
@@ -337,7 +386,8 @@ What the values alone don't tell:
   would not boot.
 - **Client secret.** `OIDC_RP_CLIENT_SECRET` comes from the env Secret or
   Vault — or from a Secret the provider side manages, through `extraEnv`
-  (`valueFrom.secretKeyRef`; container `env` wins over `envFrom`).
+  (`valueFrom.secretKeyRef`; container `env` wins over `envFrom`). With the
+  bundled Keycloak the chart generates and wires it.
 
 ## Design decisions you should not fight
 
@@ -554,12 +604,12 @@ subchart bumps (review-only).
 | django.trustedProxyCount | int | `1` | Proxy depth in front of the app, for per-IP rate limits and audit IPs (`TRUSTED_PROXY_COUNT`). |
 | django.repoUrl | string | the app's, `https://github.com/eclipse-csi/advisoryhub` | AdvisoryHub's own GitHub repository (`ADVISORYHUB_REPO_URL`) — the footer's "Report an issue" and "Report a vulnerability in AdvisoryHub" links derive from it. Unset keeps the app's default; `""` removes both links. |
 | django.discussionsUrl | string | the app's, `https://github.com/orgs/eclipse-csi/discussions` | Target of the footer's "Ask a question" link (`ADVISORYHUB_DISCUSSIONS_URL`). Unset keeps the app's default; `""` removes the link. |
-| oidc.clientId | string | `""` | `OIDC_RP_CLIENT_ID` — here or in the env Secret, not both; the ConfigMap omits it when empty. The client secret is never a value: env Secret, Vault or an `extraEnv` `secretKeyRef` (see [OIDC provider](#oidc-provider-oidc)). |
-| oidc.authorizationEndpoint | string | `""` | `OIDC_OP_AUTHORIZATION_ENDPOINT` — opened by the browser: a public URL. |
-| oidc.tokenEndpoint | string | `""` | `OIDC_OP_TOKEN_ENDPOINT` — called by the pods: may be an in-cluster URL. |
-| oidc.userEndpoint | string | `""` | `OIDC_OP_USER_ENDPOINT` (userinfo) — called by the pods: may be an in-cluster URL. |
-| oidc.jwksEndpoint | string | `""` | `OIDC_OP_JWKS_ENDPOINT` — called by the pods: may be an in-cluster URL. |
-| oidc.logoutEndpoint | string | `""` | `OIDC_OP_LOGOUT_ENDPOINT` — the provider's `end_session_endpoint`, opened by the browser; empty ends only the local session. |
+| oidc.clientId | string | `""` | `OIDC_RP_CLIENT_ID` — here or in the env Secret, not both; the ConfigMap omits it when empty. The client secret is never a value: env Secret, Vault, an `extraEnv` `secretKeyRef`, or generated with the bundled Keycloak (see [OIDC provider](#oidc-provider-oidc)). |
+| oidc.authorizationEndpoint | string | derived from the bundled Keycloak when `keycloak.enabled` | `OIDC_OP_AUTHORIZATION_ENDPOINT` — opened by the browser: a public URL. |
+| oidc.tokenEndpoint | string | derived from the bundled Keycloak when `keycloak.enabled` | `OIDC_OP_TOKEN_ENDPOINT` — called by the pods: may be an in-cluster URL. |
+| oidc.userEndpoint | string | derived from the bundled Keycloak when `keycloak.enabled` | `OIDC_OP_USER_ENDPOINT` (userinfo) — called by the pods: may be an in-cluster URL. |
+| oidc.jwksEndpoint | string | derived from the bundled Keycloak when `keycloak.enabled` | `OIDC_OP_JWKS_ENDPOINT` — called by the pods: may be an in-cluster URL. |
+| oidc.logoutEndpoint | string | derived from the bundled Keycloak when `keycloak.enabled` | `OIDC_OP_LOGOUT_ENDPOINT` — the provider's `end_session_endpoint`, opened by the browser; empty ends only the local session. |
 | oidc.signAlgo | string | `"RS256"` | `OIDC_RP_SIGN_ALGO` — the provider's ID-token signing algorithm. |
 | oidc.groupClaim | string | `"groups"` | `OIDC_GROUP_CLAIM` — values must be SPN-form `name@domain` (INV-OIDC-4): suffix the groups on providers emitting bare names, such as Keycloak. |
 | oidc.adminGroup | string | `"advisoryhub-security"` | `OIDC_ADMIN_GROUP` — members are global admins. |
@@ -569,6 +619,7 @@ subchart bumps (review-only).
 | oidc.verifySsl | bool | `true` | `OIDC_VERIFY_SSL` — verify the provider's TLS certificate on the pods' calls (token, userinfo, JWKS). Keep `true` in production; `false` only for a dev provider with a self-signed certificate. |
 | oidc.stepUp.required | bool | `true` | `STEP_UP_REQUIRED` — a fresh re-login before publishing and other sensitive actions; needs `auth_time` in the ID token and a provider honouring `prompt=login`. Keep `true` in production. |
 | oidc.stepUp.maxAgeSeconds | int | `300` | `STEP_UP_MAX_AGE_SECONDS` — how recent that re-login must be. |
+| oidc.realm | string | `"advisoryhub"` | Keycloak realm — read only with the bundled Keycloak (`keycloak.enabled`), to derive the empty endpoints above: browser-facing ones from `keycloak.keycloak.hostname`, server-to-server ones from the in-cluster Service. Renders no app setting; Kanidm and any other provider (an external Keycloak included) do not use it: set their endpoints. |
 | email.backend | string | `"django.core.mail.backends.smtp.EmailBackend"` | `EMAIL_BACKEND`. |
 | email.defaultFrom | string | `"AdvisoryHub <noreply@example.org>"` | `DEFAULT_FROM_EMAIL`. |
 | email.host | string | `""` | SMTP relay (`EMAIL_HOST`); empty omits all SMTP settings. `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` belong in the env Secret. |
@@ -655,6 +706,18 @@ subchart bumps (review-only).
 | postgres.persistence.size | string | `"8Gi"` | Volume size. |
 | postgres.resources | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | PostgreSQL resources. |
 | postgres.podSecurityContext | object | `{"seccompProfile":{"type":"RuntimeDefault"}}` | Merged into the subchart's (fsGroup/UID 999); dropped by the subchart itself on OpenShift, where it detects the `route.openshift.io` API (or with `postgres.targetPlatform: openshift`). |
+| keycloak.enabled | bool | `false` | DEV/EVAL ONLY — deploy Keycloak ([cloudpirates `keycloak` chart](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/keycloak)) as the OIDC provider and wire its endpoints and client secret into the app. Ephemeral (realm re-imported at every start), single instance; production uses an external identity provider. |
+| keycloak.image.imagePullPolicy | string | `"IfNotPresent"` | Keycloak image pull policy (the subchart pins the tag by digest). |
+| keycloak.keycloak.production | bool | `false` | `start-dev` — embedded dev-file database in the pod's emptyDir: the realm imported at every start is the whole configuration. |
+| keycloak.keycloak.hostname | string | `""` | REQUIRED: Keycloak's public URL as the browser reaches it, e.g. `https://keycloak.example.org` — the token issuer and the base of the derived authorization/logout endpoints. With a `keycloak.keycloak.httpRelativePath` other than `/`, include that path (`https://keycloak.example.org/auth`): Keycloak builds its public URLs from this value alone, and the derived browser-facing endpoints follow it. |
+| keycloak.keycloak.proxyHeaders | string | `"xforwarded"` | Trust the ingress controller's `X-Forwarded-*` headers. |
+| keycloak.keycloak.extraArgs | list | `["--hostname-backchannel-dynamic=true"]` | `--hostname-backchannel-dynamic=true` lets the pods call token/userinfo/JWKS on the in-cluster Service while tokens keep the public issuer — keep it when adding arguments. |
+| keycloak.database.type | string | `""` | No `--db` flags: start-dev's own dev-file database. |
+| keycloak.postgres.enabled | bool | `false` | The subchart's own PostgreSQL — not needed with the dev-file database. |
+| keycloak.realm.import | bool | `true` | Import the realm at every start (required by this chart). |
+| keycloak.realm.configFile | string | `""` | REQUIRED (or `keycloak.realm.existingSecret`, key `realm.json`): the realm JSON, never shipped with the chart — e.g. `--set-file keycloak.realm.configFile=dev/keycloak/realm.json`. Its `${OIDC_RP_CLIENT_SECRET}` placeholder resolves to the generated client secret. The subchart also copies it into a ConfigMap: use `existingSecret` for a realm holding real credentials. |
+| keycloak.extraEnvVars | list | `[{"name":"OIDC_RP_CLIENT_SECRET","valueFrom":{"secretKeyRef":{"key":"OIDC_RP_CLIENT_SECRET","name":"{{ include \"keycloak.fullname\" . }}-oidc-client"}}}]` | Keycloak env: resolves the realm's `${OIDC_RP_CLIENT_SECRET}` from the chart-generated client secret — keep this entry when adding variables. |
+| keycloak.resources | object | `{"limits":{"memory":"1Gi"},"requests":{"cpu":"100m","memory":"512Mi"}}` | Keycloak resources (a JVM; its heap is sized from the memory limit). |
 | vault.enabled | bool | `false` | Sync the secrets from Vault through the Vault Secrets Operator — see [Secrets from Vault](#secrets-from-vault-vault). Mutually exclusive with `secrets.existingSecret` / `secrets.create`. |
 | vault.authPath | string | `""` | Vault Kubernetes auth path, e.g. `auth/kubernetes-<instance>-<env>-<namespace>`. |
 | vault.role | string | `""` | Vault role, e.g. `<instance>-<env>_<namespace>_role`. |
@@ -762,6 +825,6 @@ subchart bumps (review-only).
 | networkPolicy.enabled | bool | `false` | Ingress NetworkPolicies (router → web, monitoring → metrics, beat closed, bundled Valkey/PostgreSQL reachable only from this release's pods). |
 | networkPolicy.ingressControllerPeers | list | `[{"namespaceSelector":{"matchLabels":{"policy-group.network.openshift.io/ingress":""}}},{"namespaceSelector":{"matchLabels":{"network.openshift.io/policy-group":"ingress"}}}]` | Peers allowed to reach web:8000. The defaults cover the OpenShift router on OVN and SDN; on vanilla Kubernetes use your ingress controller's namespace selector. |
 | networkPolicy.monitoringPeers | list | `[{"namespaceSelector":{"matchLabels":{"network.openshift.io/policy-group":"monitoring"}}}]` | Peers allowed to scrape metrics (web:8000, worker:9808). The default selects OpenShift's monitoring namespaces — `openshift-monitoring` and `openshift-user-workload-monitoring`, the one that scrapes the ServiceMonitors of application namespaces — which both carry `network.openshift.io/policy-group: monitoring`; on vanilla Kubernetes, select your Prometheus' namespace. |
-| networkPolicy.egress | list | `[]` | Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, an external Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. The rules to the bundled Valkey/PostgreSQL are appended automatically. |
+| networkPolicy.egress | list | `[]` | Raw egress rules; non-empty adds `Egress` to the app policies — then allow PostgreSQL, an external Valkey, OIDC, SMTP, the publication remote, DNS and (optionally) the GitHub/Eclipse/LLM APIs. The rules to the bundled Valkey/PostgreSQL/Keycloak are appended automatically. |
 | tests.enabled | bool | `true` | `helm test` pod curling `/healthz` through the web Service. |
 | tests.image | string | `"curlimages/curl:8.8.0"` | Test pod image. |

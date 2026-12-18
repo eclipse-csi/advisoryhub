@@ -9,7 +9,8 @@
 # combination the app refuses at startup and a bundled-Valkey setting the app
 # cannot work with both fail the render, and that with Vault the migrate Job of
 # an install is created with the release and no Secret gets the whole Vault
-# entry (see below).
+# entry, and that the OIDC endpoints derived from a bundled Keycloak served
+# under a path carry it (see below).
 # Run by CI's helm job and `mise run helm-validate`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -40,6 +41,14 @@ for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml c
     exit 1
   fi
 done
+
+# The ci/ fixtures leave the bundled Keycloak off: validate a render with it on.
+echo "=== kubeconform: bundled dev/eval services (minimal fixture) ==="
+helm template advisoryhub "$CHART" -f "$CHART/ci/minimal-values.yaml" \
+  --set keycloak.enabled=true \
+  --set keycloak.keycloak.hostname=https://keycloak.example.org \
+  --set-file keycloak.realm.configFile=dev/keycloak/realm.json |
+  kubeconform "${args[@]}"
 
 # advisoryhub.dedupeEnv orders the env by its $(VAR) references as Kubernetes
 # reads them: a name may hold "." or "-", and "$$(VAR)" is an escaped literal,
@@ -185,6 +194,33 @@ valkey_refused "the subchart's NetworkPolicy" "valkey.networkPolicy.enabled is n
 valkey:
   networkPolicy:
     enabled: true'
+
+# Bundled Keycloak served under a path (keycloak.keycloak.httpRelativePath):
+# the in-cluster OIDC endpoints carry it, the browser-facing ones the path of
+# keycloak.keycloak.hostname — Keycloak builds its public URLs from that value
+# alone, so the two are set alike. No doubled or trailing slash either way.
+echo "=== keycloak: the derived OIDC endpoints follow httpRelativePath and the hostname's path ==="
+rendered=$(helm template advisoryhub "$CHART" -f "$CHART/ci/minimal-values.yaml" \
+  --set keycloak.enabled=true \
+  --set-file keycloak.realm.configFile=dev/keycloak/realm.json \
+  --set keycloak.keycloak.hostname=https://keycloak.example.org/auth/ \
+  --set keycloak.keycloak.httpRelativePath=/auth)
+public=https://keycloak.example.org/auth/realms/advisoryhub/protocol/openid-connect
+internal=http://advisoryhub-keycloak.default.svc:8080/auth/realms/advisoryhub/protocol/openid-connect
+for expected in \
+  "OIDC_OP_AUTHORIZATION_ENDPOINT $public/auth" \
+  "OIDC_OP_LOGOUT_ENDPOINT $public/logout" \
+  "OIDC_OP_TOKEN_ENDPOINT $internal/token" \
+  "OIDC_OP_USER_ENDPOINT $internal/userinfo" \
+  "OIDC_OP_JWKS_ENDPOINT $internal/certs"; do
+  read -r name value <<<"$expected"
+  got=$(grep -A1 -E "^ +- name: ${name}\$" <<<"$rendered" | sed -n 's/^ *value: //p' | sort -u | tr -d '"' || true)
+  if [[ "$got" != "$value" ]]; then
+    echo "ERROR: ${name} is '${got}', expected '${value}'" >&2
+    exit 1
+  fi
+done
+echo "all five under /auth"
 
 # vault.enabled: VSO creates the env Secret only after Helm applied the release,
 # so the migrate Job of an install must be a plain release resource — as a

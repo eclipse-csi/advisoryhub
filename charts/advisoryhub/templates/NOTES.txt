@@ -26,7 +26,7 @@ DJANGO_ALLOWED_HOSTS and the app falls back to '*'. Set django.allowedHosts
 WARNING: no environment Secret is configured (secrets.existingSecret is empty
 and secrets.create is false). The app is running on insecure defaults —
 DJANGO_SECRET_KEY, DATABASE_URL{{ if not .Values.valkey.enabled }},
-CELERY_BROKER_URL, CACHE_URL{{ end }} and the OIDC client credentials all
+CELERY_BROKER_URL, CACHE_URL{{ end }}{{ if not .Values.keycloak.enabled }} and the OIDC client credentials{{ end }} all
 need real values. Create a Secret and set
 secrets.existingSecret (see the chart README for the expected keys).
 {{- end }}
@@ -50,6 +50,19 @@ Bundled PostgreSQL (DEV/EVAL — production uses an external, backed-up
 PostgreSQL): {{ include "advisoryhub.postgres.host" . }}:{{ include "advisoryhub.postgres.port" . }}
 — the app connects as the non-superuser role from Secret
 {{ include "advisoryhub.postgres.userSecretName" . }}.
+{{- end }}
+
+{{- if .Values.keycloak.enabled }}
+{{- $kc := include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "keycloak") }}
+
+Bundled Keycloak (DEV/EVAL OIDC provider — production uses an external
+identity provider): {{ tpl (toString .Values.keycloak.keycloak.hostname) . }}, realm {{ .Values.oidc.realm }},
+re-imported at every start (keep passing keycloak.realm.configFile on every
+upgrade). The OIDC endpoints are derived from it and the client secret is
+generated into Secret {{ include "advisoryhub.keycloak.clientSecretName" . }}. Admin console:
+{{ tpl (toString .Values.keycloak.keycloak.hostname) . | trimSuffix "/" }}/admin/ — user {{ .Values.keycloak.keycloak.adminUser }}, password:
+
+  kubectl -n {{ .Release.Namespace }} get secret {{ $kc }} -o jsonpath='{.data.admin-password}' | base64 -d
 {{- end }}
 
 {{- if .Values.vault.enabled }}
@@ -85,7 +98,7 @@ Verify health:
   curl -H 'Host: {{ $host }}' http://<pod-ip>:8000/readyz
 {{- end }}
 
-Next steps (first install): register the OIDC redirect URI
-{{- if $host }} (https://{{ $host }}/oidc/callback/){{ end }} with your
-provider, and see docs/operations/deploy-kubernetes.md for the full
+Next steps (first install): {{ if .Values.keycloak.enabled }}make sure the realm's client allows the redirect URI{{ else }}register the OIDC redirect URI{{ end }}
+{{- if $host }} ({{ default (printf "https://%s" $host) $base }}/oidc/callback/){{ end }}{{ if not .Values.keycloak.enabled }} with your
+provider{{ end }}, and see docs/operations/deploy-kubernetes.md for the full
 walkthrough.

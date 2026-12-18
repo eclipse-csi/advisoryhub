@@ -20,6 +20,10 @@ os.environ.setdefault("OIDC_OP_AUTHORIZATION_ENDPOINT", "https://oidc.test/auth"
 os.environ.setdefault("OIDC_OP_TOKEN_ENDPOINT", "https://oidc.test/token")
 os.environ.setdefault("OIDC_OP_USER_ENDPOINT", "https://oidc.test/userinfo")
 os.environ.setdefault("OIDC_OP_JWKS_ENDPOINT", "https://oidc.test/jwks")
+# On its own origin, so the CSP form-action test (common/tests.py) checks the
+# logout endpoint separately from the authorization one; the provider_logout
+# tests pin their own value with override_settings.
+os.environ.setdefault("OIDC_OP_LOGOUT_ENDPOINT", "https://logout.oidc.test/end_session")
 os.environ.setdefault("DJANGO_SECRET_KEY", "test-secret-key")
 
 from .base import *  # noqa: F403

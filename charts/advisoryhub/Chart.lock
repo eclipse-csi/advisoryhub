@@ -8,5 +8,11 @@ dependencies:
 - name: keycloak
   repository: oci://registry-1.docker.io/cloudpirates
   version: 0.22.4
-digest: sha256:2611e442d407152dd074e4ca841b826ccdfba58da2b37f7ecbd8eae78d3b8873
-generated: "2026-12-17T23:54:22.696846033+01:00"
+- name: prometheus
+  repository: https://prometheus-community.github.io/helm-charts
+  version: 31.0.0
+- name: grafana
+  repository: https://grafana-community.github.io/helm-charts
+  version: 15.0.0
+digest: sha256:a925210428e5893711085437454efa834aabaeac9afa619caf350871373c1c8b
+generated: "2026-12-14T16:02:13.385641866+01:00"

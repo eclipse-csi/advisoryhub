@@ -68,10 +68,10 @@ installed on the repo: set repo **variable** `RENOVATE_APP_ID` and **secret**
 `RENOVATE_APP_PRIVATE_KEY` (App permissions: contents, pull-requests, issues — all
 write). Schema PRs auto-merge on green CI; frontend-asset PRs are review-only (manual
 smoke). The same workflow also bumps the `mise.toml` tool pins (grouped, review-only)
-and the Helm chart's subcharts — the bundled Valkey, PostgreSQL and Keycloak in
+and the Helm chart's subcharts — the bundled Valkey, PostgreSQL, Keycloak, Prometheus and Grafana in
 `charts/advisoryhub/Chart.yaml` and its `Chart.lock` (review-only:
 CI renders and validates the subcharts and installs Valkey and PostgreSQL on kind (chart-e2e), but
-does not run Keycloak — check their changelogs,
+runs neither Keycloak, Prometheus nor Grafana — check their changelogs,
 e.g. for changed security-context or configuration defaults).
 Trigger an on-demand or `dryRun` pass from the Actions tab; re-vendor locally
 with `mise run update-vendor`. See

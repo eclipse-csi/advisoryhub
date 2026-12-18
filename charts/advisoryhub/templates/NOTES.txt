@@ -65,6 +65,25 @@ generated into Secret {{ include "advisoryhub.keycloak.clientSecretName" . }}. A
   kubectl -n {{ .Release.Namespace }} get secret {{ $kc }} -o jsonpath='{.data.admin-password}' | base64 -d
 {{- end }}
 
+{{- if .Values.prometheus.enabled }}
+
+Bundled Prometheus (DEV/EVAL — production scrapes with the cluster's own
+monitoring): {{ include "advisoryhub.prometheus.url" . }} — jobs advisoryhub-web
+and advisoryhub-worker, the files/ alert rules in /alerts. Locally:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "advisoryhub.prometheus.serverFullname" . }} 9090:{{ .Values.prometheus.server.service.servicePort | default 80 }}
+{{- end }}
+
+{{- if .Values.grafana.enabled }}
+{{- $g := include "advisoryhub.sub.fullname" (dict "ctx" . "chart" "grafana") }}
+
+Bundled Grafana (DEV/EVAL) with the AdvisoryHub dashboards{{ if .Values.prometheus.enabled }} on the bundled
+Prometheus{{ else }} — no bundled Prometheus: declare the datasource (uid
+{{ default "advisoryhub-prometheus" .Values.metrics.grafanaDashboards.datasourceUid }}) in grafana.datasources{{ end }}. Admin user {{ .Values.grafana.adminUser | default "admin" }}, password:
+
+  kubectl -n {{ .Release.Namespace }} get secret {{ $g }} -o jsonpath='{.data.admin-password}' | base64 -d
+{{- end }}
+
 {{- if .Values.vault.enabled }}
 
 Secrets are synced from Vault ({{ .Values.vault.secretMount }}/{{ .Values.vault.secretPath }}) by the Vault Secrets

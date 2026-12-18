@@ -13,6 +13,10 @@
 #     cloudpirates `postgres` subchart for dev/eval (see `postgres:` below).
 #   - the OIDC provider is EXTERNAL by default; keycloak.enabled=true bundles
 #     the cloudpirates `keycloak` subchart for dev/eval (see `keycloak:` below).
+#   - monitoring is the cluster's own by default (metrics.serviceMonitor /
+#     prometheusRule / grafanaDashboards); prometheus.enabled / grafana.enabled
+#     bundle a Prometheus and a Grafana with the files/ rules and dashboards
+#     for dev/eval (see `prometheus:` / `grafana:` below).
 # External prerequisites (this chart deploys NONE of them in production):
 #   - an OIDC provider (confidential client)
 #   - an SMTP relay (notifications)
@@ -501,6 +505,101 @@ keycloak:
       memory: 1Gi
 
 # ===========================================================================
+# Bundled Prometheus (prometheus-community/prometheus subchart) — DEV/EVAL
+# ===========================================================================
+# Off by default: production scrapes with the cluster's own Prometheus
+# (metrics.serviceMonitor / metrics.prometheusRule). Every key below is a value
+# of the subchart. Only the server is deployed. Its whole configuration comes
+# from this chart (templates/prometheus-config.yaml, ConfigMap
+# <release>-<server.configMapOverrideName>): the scrape jobs advisoryhub-web
+# (web pods, /metrics) and advisoryhub-worker (the worker exporter) — the job
+# names the rules and dashboards select on — plus files/prometheus-rules.yaml.
+# Service discovery is limited to the release namespace through a RoleBinding
+# to the built-in `view` ClusterRole: no ClusterRole is created.
+prometheus:
+  # -- DEV/EVAL — deploy a Prometheus server ([prometheus-community chart](https://github.com/prometheus-community/helm-charts/tree/main/charts/prometheus)) scraping web and the worker with the bundled alert rules. Production uses the cluster's monitoring (`metrics.serviceMonitor`, `metrics.prometheusRule`).
+  enabled: false
+  alertmanager:
+    # -- No Alertmanager: firing alerts show in Prometheus /alerts and Grafana.
+    enabled: false
+  kube-state-metrics:
+    # -- Not needed for the AdvisoryHub dashboards.
+    enabled: false
+  prometheus-node-exporter:
+    # -- Not needed (and a privileged DaemonSet).
+    enabled: false
+  prometheus-pushgateway:
+    # -- Not needed.
+    enabled: false
+  server:
+    # -- The server's config ConfigMap is `<release>-<this>`, rendered by this chart (scrape jobs + rules) — keep it set.
+    configMapOverrideName: prometheus-config
+    # -- Namespaced service discovery: only the release namespace…
+    releaseNamespace: true
+    # -- …through a RoleBinding to this existing ClusterRole (the built-in read-only `view`).
+    useExistingClusterRoleName: view
+    # -- TSDB retention.
+    retention: 7d
+    persistentVolume:
+      # -- Keep the TSDB across restarts.
+      enabled: true
+      # -- Volume size.
+      size: 2Gi
+    # -- Prometheus resources.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
+
+# ===========================================================================
+# Bundled Grafana (grafana-community/grafana subchart) — DEV/EVAL
+# ===========================================================================
+# Off by default: production loads the dashboards into its own Grafana
+# (metrics.grafanaDashboards). Every key below is a value of the subchart.
+# When enabled, the files/dashboards/ ConfigMaps are rendered (as with
+# metrics.grafanaDashboards.enabled) and its sidecars load them, plus — with
+# the bundled Prometheus — a datasource ConfigMap pointing at it under the uid
+# the dashboards use (metrics.grafanaDashboards.datasourceUid). Without the
+# bundled Prometheus, declare the datasource yourself (grafana.datasources).
+grafana:
+  # -- DEV/EVAL — deploy Grafana ([grafana-community chart](https://github.com/grafana-community/helm-charts/tree/main/charts/grafana)) with the bundled dashboards (and the bundled Prometheus as datasource). Production uses its own Grafana (`metrics.grafanaDashboards`).
+  enabled: false
+  rbac:
+    # -- Required `false` (refused otherwise): the subchart's own Role would let Grafana's ServiceAccount read every Secret of the namespace as well (env Secret, key files, database and Valkey passwords). The chart renders instead a Role limited to the ConfigMaps of the release namespace, bound to that ServiceAccount (`templates/grafana-rbac.yaml`).
+    create: false
+  sidecar:
+    dashboards:
+      # -- Load this release's dashboard ConfigMaps (files/dashboards/).
+      enabled: true
+      # -- Label selecting the dashboard ConfigMaps: this chart's own, not the conventional `grafana_dashboard: "1"` they carry for the cluster's Grafana with `metrics.grafanaDashboards.enabled`.
+      label: advisoryhub_grafana_dashboard
+      # -- Its value, templated: the release name — another release in the namespace has its own dashboards (same uids).
+      labelValue: "{{ .Release.Name }}"
+      # -- Watch ConfigMaps only — the subchart's default `both` would also watch Secrets, which the chart's Role does not grant.
+      resource: configmap
+    datasources:
+      # -- Load this release's datasource ConfigMap (the bundled Prometheus).
+      enabled: true
+      # -- Label selecting the datasource ConfigMaps: this chart's own key, not the conventional `grafana_datasource` that another Grafana's sidecar may watch (whatever the value).
+      label: advisoryhub_grafana_datasource
+      # -- Its value, templated: the release name — another release in the namespace has its own datasource (same uid, its own Prometheus).
+      labelValue: "{{ .Release.Name }}"
+      # -- Watch ConfigMaps only (see `dashboards.resource`).
+      resource: configmap
+  # -- Grafana resources.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  testFramework:
+    # -- No `helm test` pod of the subchart (the chart's own `tests` covers the app).
+    enabled: false
+
+# ===========================================================================
 # Vault Secrets Operator (secrets from the secrets manager)
 # ===========================================================================
 # Requires the Vault Secrets Operator (secrets.hashicorp.com CRDs) and a Vault
@@ -803,13 +902,13 @@ metrics:
     # -- PrometheusRule labels.
     labels: {}
   grafanaDashboards:
-    # -- Bundled dashboards as ConfigMaps for the cluster's Grafana sidecar (label `grafana_dashboard: "1"`).
+    # -- Bundled dashboards as ConfigMaps for the cluster's Grafana sidecar (label `grafana_dashboard: "1"`). The bundled Grafana gets them regardless, under its own label.
     enabled: false
     # -- Dashboard ConfigMap labels.
     labels: {}
     # -- Dashboard ConfigMap annotations.
     annotations: {}
-    # -- Datasource uid the dashboards' `advisoryhub-prometheus` is rewritten to (empty keeps it).
+    # -- Datasource uid the dashboards' `advisoryhub-prometheus` is rewritten to (empty keeps it) — also the uid of the bundled Grafana's datasource.
     datasourceUid: prometheus
 
 # ===========================================================================
@@ -826,7 +925,7 @@ networkPolicy:
     - namespaceSelector:
         matchLabels:
           network.openshift.io/policy-group: ingress
-  # -- Peers allowed to scrape metrics (web:8000, worker:9808). The default selects OpenShift's monitoring namespaces — `openshift-monitoring` and `openshift-user-workload-monitoring`, the one that scrapes the ServiceMonitors of application namespaces — which both carry `network.openshift.io/policy-group: monitoring`; on vanilla Kubernetes, select your Prometheus' namespace.
+  # -- Peers allowed to scrape metrics (web:8000, worker:9808). The default selects OpenShift's monitoring namespaces — `openshift-monitoring` and `openshift-user-workload-monitoring`, the one that scrapes the ServiceMonitors of application namespaces — which both carry `network.openshift.io/policy-group: monitoring`; on vanilla Kubernetes, select your Prometheus' namespace. The bundled Prometheus is added automatically.
   monitoringPeers:
     - namespaceSelector:
         matchLabels:

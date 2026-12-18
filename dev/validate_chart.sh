@@ -42,12 +42,13 @@ for values in ci/minimal-values.yaml ci/okd-values.yaml ci/vanilla-values.yaml c
   fi
 done
 
-# The ci/ fixtures leave the bundled Keycloak off: validate a render with it on.
+# The ci/ fixtures leave the bundled Keycloak, Prometheus and Grafana off: validate a render with them on.
 echo "=== kubeconform: bundled dev/eval services (minimal fixture) ==="
 helm template advisoryhub "$CHART" -f "$CHART/ci/minimal-values.yaml" \
   --set keycloak.enabled=true \
   --set keycloak.keycloak.hostname=https://keycloak.example.org \
-  --set-file keycloak.realm.configFile=dev/keycloak/realm.json |
+  --set-file keycloak.realm.configFile=dev/keycloak/realm.json \
+  --set prometheus.enabled=true --set grafana.enabled=true --set networkPolicy.enabled=true |
   kubeconform "${args[@]}"
 
 # advisoryhub.dedupeEnv orders the env by its $(VAR) references as Kubernetes

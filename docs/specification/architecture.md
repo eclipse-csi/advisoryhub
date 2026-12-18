@@ -844,7 +844,12 @@ connects the app as a non-superuser role owning its database, so RLS stays enfor
 (§3.10), and a dev/eval Keycloak as OIDC provider (`keycloak.enabled`, off by default —
 production uses an external identity provider): the chart derives the `OIDC_OP_*`
 endpoints and generates the client secret, while the realm (demo credentials) is
-passed at install time and never ships in the chart. `/readyz` can probe the broker when
+passed at install time and never ships in the chart. For dev/eval it can bundle a
+Prometheus and a Grafana too (`prometheus.enabled` / `grafana.enabled`, off by default
+— production uses the cluster's monitoring through the ServiceMonitors, PrometheusRule
+and dashboard ConfigMaps): the chart renders the Prometheus config (jobs
+`advisoryhub-web` / `advisoryhub-worker`, the bundled rules) with namespace-scoped
+discovery, and Grafana loads the bundled dashboards and datasource. `/readyz` can probe the broker when
 `READYZ_INCLUDE_BROKER=True` (off by default — see §7.3).
 
 ### 6.2 Beat schedule

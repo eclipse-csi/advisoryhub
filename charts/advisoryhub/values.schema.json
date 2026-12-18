@@ -475,6 +475,20 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "prometheus": {
+      "description": "prometheus-community/prometheus subchart values (dev/eval monitoring) — validated by the subchart's own schema; the settings the app depends on are enforced at render time (advisoryhub.validate).",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "grafana": {
+      "description": "grafana-community/grafana subchart values (dev/eval dashboards) — validated by the subchart's own schema.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
     "vault": {
       "type": "object",
       "additionalProperties": false,

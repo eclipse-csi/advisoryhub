@@ -486,6 +486,46 @@ subchart side ('{{ include "keycloak.fullname" . }}-oidc-client').
 {{- end }}
 
 {{/*
+Bundled Prometheus server: names mirror the subchart's prometheus.server.fullname
+(release-name aware, server.fullnameOverride wins) and its default labels.
+*/}}
+{{- define "advisoryhub.prometheus.serverFullname" -}}
+{{- $s := .Values.prometheus.server -}}
+{{- if $s.fullnameOverride -}}
+{{- $s.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := default "prometheus" .Values.prometheus.nameOverride -}}
+{{- $server := default "server" $s.name -}}
+{{- if contains $name .Release.Name -}}
+{{- printf "%s-%s" .Release.Name $server | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s-%s" .Release.Name $name $server | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/* In-cluster URL of the bundled Prometheus (the bundled Grafana's datasource). */}}
+{{- define "advisoryhub.prometheus.url" -}}
+{{- $svc := .Values.prometheus.server.service | default dict -}}
+{{- printf "http://%s.%s.svc:%v" (include "advisoryhub.prometheus.serverFullname" .) .Release.Namespace ($svc.servicePort | default 80) -}}
+{{- end }}
+
+{{/*
+Peers allowed to scrape the app's metrics — web and the worker exporter
+(NetworkPolicies): networkPolicy.monitoringPeers, plus the bundled Prometheus
+server's pods. Not used for the subcharts' exporters, which the bundled
+Prometheus does not scrape.
+*/}}
+{{- define "advisoryhub.networkPolicy.monitoringPeers" -}}
+{{- $peers := .Values.networkPolicy.monitoringPeers | default list -}}
+{{- if .Values.prometheus.enabled -}}
+{{- $bundled := dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" (default "prometheus" .Values.prometheus.nameOverride) "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" (default "server" .Values.prometheus.server.name))) -}}
+{{- $peers = append $peers $bundled -}}
+{{- end -}}
+{{- toYaml $peers -}}
+{{- end }}
+
+{{/*
 One OIDC endpoint: oidc.<key> when set, else — with the bundled Keycloak —
 derived from realm oidc.realm: browser-facing endpoints (public) from
 keycloak.keycloak.hostname (the issuer), server-to-server ones from the
@@ -517,7 +557,7 @@ from configmap.yaml.
 {{- /* The bundled services run in the release namespace: the app reads their
 Secrets there (secretKeyRef — a Secret cannot be referenced across
 namespaces), and the NetworkPolicies select their pods there. */ -}}
-{{- range $chart, $key := dict "postgres" "namespaceOverride" "keycloak" "namespaceOverride" -}}
+{{- range $chart, $key := dict "postgres" "namespaceOverride" "keycloak" "namespaceOverride" "grafana" "namespaceOverride" "prometheus" "forceNamespace" -}}
 {{- $v := index $.Values $chart -}}
 {{- $override := index $v $key -}}
 {{- if and $v.enabled $override (ne (toString $override) $.Release.Namespace) -}}
@@ -670,6 +710,12 @@ with none there is no database at all (`default` would take 0 for unset). */ -}}
 {{- if not .Values.oidc.realm -}}
 {{- fail "oidc.realm must name the bundled Keycloak's realm (the OIDC endpoints are derived from it)" -}}
 {{- end -}}
+{{- end -}}
+{{- if and .Values.prometheus.enabled (not .Values.prometheus.server.configMapOverrideName) -}}
+{{- fail "prometheus.server.configMapOverrideName must stay set: the bundled Prometheus' config (scrape jobs advisoryhub-web/-worker and the files/ alert rules) is the chart's own ConfigMap <release>-<configMapOverrideName>" -}}
+{{- end -}}
+{{- if and .Values.grafana.enabled .Values.grafana.rbac.create -}}
+{{- fail "grafana.rbac.create must stay false: the subchart's Role lets Grafana's ServiceAccount read every Secret of the namespace — the chart renders a Role limited to ConfigMaps instead (templates/grafana-rbac.yaml)" -}}
 {{- end -}}
 {{- if .Values.vault.enabled -}}
 {{- range $k := list "authPath" "role" "secretMount" "secretPath" -}}

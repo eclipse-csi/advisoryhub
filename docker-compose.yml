@@ -161,7 +161,7 @@ services:
   kanidm:
     # Pinned (not :latest) so Dependabot's docker-compose ecosystem can propose
     # bumps; dev/kanidm/setup.sh targets kanidmd 1.10.x.
-    image: kanidm/server:1.12.3
+    image: kanidm/server:1.12.4
     ports:
       - "8443:8443"
     volumes:

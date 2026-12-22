@@ -35,7 +35,7 @@ jobs:
       IMAGE: ghcr.io/${{ github.repository }}
       CHART: ghcr.io/${{ github.repository_owner }}/charts/advisoryhub
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
@@ -50,7 +50,7 @@ jobs:
       # cache: false — this workflow publishes release artifacts, so the tools
       # it runs must not come from a poisonable actions cache (zizmor
       # cache-poisoning). Releases are rare; the cold install is cheap.
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache: false
 
